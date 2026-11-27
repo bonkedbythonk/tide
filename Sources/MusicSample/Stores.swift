@@ -880,14 +880,14 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Adds radio songs, skipping any whose title is already queued (the uploaded
-    /// video and the album track of one song). A song track replaces a queued video.
+    /// Adds radio songs, skipping any already queued as another upload (the video
+    /// and the album track of one song). A song track replaces a queued video.
     private func appendDeduped(_ songs: [Song]) {
         var seen: [String: Int] = [:]
         for (i, song) in queue.enumerated() { seen[Self.titleKey(song.title)] = i }
         for song in songs where !queue.contains(where: { $0.id == song.id }) {
             let key = Self.titleKey(song.title)
-            if let i = seen[key] {
+            if let i = seen[key] ?? queue.lastIndex(where: { Self.sameUpload(of: $0, as: song) }) {
                 if i > index, queue[i].hasVideo, !song.hasVideo { queue[i] = song }
                 continue
             }
@@ -909,6 +909,13 @@ enum SleepTimer: String, CaseIterable, Identifiable {
     /// It keeps playing while the new streams load, so the switch picks up from
     /// wherever it has got to by then instead of jumping back.
     /// Decodes the covers a skip or swipe shows next, at the player bar's and Now
+    /// Same artist and length to the second: one song uploaded twice under titles
+    /// too different to match ("【X】| Show OST" and "X (Piano Version) - Show").
+    static func sameUpload(of a: Song, as b: Song) -> Bool {
+        a.duration > 0 && abs(a.duration - b.duration) <= 1
+            && a.artist.caseInsensitiveCompare(b.artist) == .orderedSame
+    }
+
     /// Playing's sizes, so the new song never flashes the placeholder.
     private func warmNeighbourCovers() {
         let urls = [upNext.first, played.last].compactMap { $0?.artwork }

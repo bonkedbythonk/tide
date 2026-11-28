@@ -330,6 +330,12 @@ enum SleepTimer: String, CaseIterable, Identifiable {
             // mpv reports dozens of times a second; every change redraws whatever shows
             // the time. A quarter second is as smooth to the eye and far cheaper.
             if abs(t - self.position) >= 0.25 { self.position = t }
+            // mpv reports the length once, as a change; one that came while this
+            // engine was still preloading (or loading) was ignored. Ask again.
+            if self.duration <= 0, let d = e.double("duration"), d > 0 {
+                self.duration = d
+                self.publishNowPlaying()
+            }
             if self.fadeInWhenPlaying {
                 self.fadeInWhenPlaying = false
                 self.fadeLevel = 0
@@ -896,6 +902,13 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Same artist and length to the second: one song uploaded twice under titles
+    /// too different to match ("【X】| Show OST" and "X (Piano Version) - Show").
+    static func sameUpload(of a: Song, as b: Song) -> Bool {
+        a.duration > 0 && abs(a.duration - b.duration) <= 1
+            && a.artist.caseInsensitiveCompare(b.artist) == .orderedSame
+    }
+
     /// A title without case, punctuation or bracketed parts like "(Official Video)".
     private static func titleKey(_ title: String) -> String {
         let bare = title.replacingOccurrences(of: #"[\(\[【「].*?[\)\]】」]"#, with: "", options: .regularExpression)
@@ -909,13 +922,6 @@ enum SleepTimer: String, CaseIterable, Identifiable {
     /// It keeps playing while the new streams load, so the switch picks up from
     /// wherever it has got to by then instead of jumping back.
     /// Decodes the covers a skip or swipe shows next, at the player bar's and Now
-    /// Same artist and length to the second: one song uploaded twice under titles
-    /// too different to match ("【X】| Show OST" and "X (Piano Version) - Show").
-    static func sameUpload(of a: Song, as b: Song) -> Bool {
-        a.duration > 0 && abs(a.duration - b.duration) <= 1
-            && a.artist.caseInsensitiveCompare(b.artist) == .orderedSame
-    }
-
     /// Playing's sizes, so the new song never flashes the placeholder.
     private func warmNeighbourCovers() {
         let urls = [upNext.first, played.last].compactMap { $0?.artwork }

@@ -186,7 +186,9 @@ private struct MixTitles: View {
 
     private func title(_ song: Song) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            MarqueeText(text: song.title).font(.headline)
+            // Plain text: under the fade's opacity and blur the marquee drew an empty
+            // title while the artist line still showed.
+            Text(song.title).font(.headline).lineLimit(1)
             Text(song.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
         }
     }

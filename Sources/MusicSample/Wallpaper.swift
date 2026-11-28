@@ -427,13 +427,24 @@ struct WindowButtonsLowered: NSViewRepresentable {
         }
     }
 
+    /// Attaches once it is in a window: checking on the next run loop missed it when
+    /// SwiftUI added the view to the window later, leaving the buttons unmoved.
+    final class HostView: NSView {
+        var onWindow: ((NSWindow) -> Void)?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window, let onWindow else { return }
+            self.onWindow = nil
+            DispatchQueue.main.async { onWindow(window) }
+        }
+    }
+
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async {
-            if let window = view.window { context.coordinator.attach(window) }
-        }
+        let view = HostView()
+        let coordinator = context.coordinator
+        view.onWindow = { coordinator.attach($0) }
         return view
     }
 

@@ -203,8 +203,17 @@ final class NowPlayingCenter {
             let query = command.dropFirst("search:".count).trimmingCharacters(in: .whitespaces)
             guard !query.isEmpty, let library = Self.library else { return }
             Task { @MainActor [weak self] in
-                guard let json = try? await library.client.search(query, params: SearchKind.songs.rawValue) else { return }
-                let songs = Array(YTParse.search(json).songs.prefix(8))
+                // Songs and videos both: covers and uploads (like piano channels) are only videos.
+                async let songJSON = try? library.client.search(query, params: SearchKind.songs.rawValue)
+                async let videoJSON = try? library.client.search(query, params: SearchKind.videos.rawValue)
+                let found = [await songJSON, await videoJSON].compactMap { $0 }.flatMap { YTParse.search($0).songs }
+                guard !found.isEmpty else { return }
+                // Rows by an artist the query names come first, so an artist search lists that artist.
+                let key = query.lowercased().filter(\.isLetter)
+                var seen = Set<String>()
+                let unique = found.filter { seen.insert($0.id).inserted }
+                let byArtist = unique.filter { !key.isEmpty && $0.artist.lowercased().filter(\.isLetter).contains(key) }
+                let songs = Array((byArtist + unique.filter { s in !byArtist.contains { $0.id == s.id } }).prefix(8))
                 self?.lastResults = songs
                 DistributedNotificationCenter.default().postNotificationName(
                     Self.resultsName, object: nil,

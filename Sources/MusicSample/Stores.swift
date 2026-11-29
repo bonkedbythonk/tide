@@ -152,7 +152,13 @@ enum SleepTimer: String, CaseIterable, Identifiable {
     }
     /// The window is covered or minimized: the player bar stops redrawing. The video
     /// keeps playing; dropping it meant seconds of black when the window came back.
-    var windowHidden = false
+    /// After a long while hidden (display asleep) mpv's picture stayed black on return
+    /// until the video output reconfigured, so coming back forces one.
+    var windowHidden = false {
+        didSet {
+            if oldValue, !windowHidden, videoMode { engine.refreshVideo() }
+        }
+    }
     /// Songs start as music videos only after you last switched to video yourself.
     @ObservationIgnored private(set) var prefersVideo = Prefs.bool("prefersVideo") {
         didSet { Prefs.set(prefersVideo, "prefersVideo") }

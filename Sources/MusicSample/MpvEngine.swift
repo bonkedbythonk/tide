@@ -224,6 +224,8 @@ final class MpvEngine {
     }
 
     func hideVideo() { set("vid", "no") }
+    /// Redraws the picture into the layer, e.g. after the window was hidden for long.
+    func refreshVideo() { nudgeVideoSize() }
     func seek(_ seconds: Double) { command(["seek", String(seconds), "absolute"]) }
 
     func set(_ property: String, _ value: String) {

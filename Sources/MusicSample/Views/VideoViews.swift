@@ -29,21 +29,57 @@ private struct VideoHostView: NSViewRepresentable {
     let video: MpvMetalView
     let owns: Bool
 
-    func makeNSView(context: Context) -> NSView {
-        let host = NSView()
+    func makeNSView(context: Context) -> VideoHostNSView {
+        let host = VideoHostNSView()
         host.wantsLayer = true
         host.layer?.backgroundColor = NSColor.black.cgColor
         return host
     }
 
-    func updateNSView(_ host: NSView, context: Context) {
-        guard owns, video.superview !== host else { return }
+    func updateNSView(_ host: VideoHostNSView, context: Context) {
+        host.video = video
+        host.owns = owns
+        host.claim()
+    }
+}
+
+/// Takes the video only while it is in a window: a place still being set up (not in
+/// the window yet) or being removed could otherwise end up holding the picture where
+/// no one sees it. When the place holding it leaves the window, the owner takes it back.
+final class VideoHostNSView: NSView {
+    private static let released = Notification.Name("VideoHostReleased")
+    var video: MpvMetalView?
+    var owns = false
+    private var observer: NSObjectProtocol?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        observer = NotificationCenter.default.addObserver(forName: Self.released, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.claim() }
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("unused") }
+
+    deinit { observer.map(NotificationCenter.default.removeObserver) }
+
+    func claim() {
+        guard owns, window != nil, let video, video.superview !== self else { return }
         // After a crossfade the other mpv instance is playing, with its own view.
-        host.subviews.forEach { $0.removeFromSuperview() }
+        subviews.forEach { $0.removeFromSuperview() }
         video.removeFromSuperview()
-        video.frame = host.bounds
+        video.frame = bounds
         video.autoresizingMask = [.width, .height]
-        host.addSubview(video)
+        addSubview(video)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            claim()
+        } else if let video, video.superview === self {
+            NotificationCenter.default.post(name: Self.released, object: nil)
+        }
     }
 }
 

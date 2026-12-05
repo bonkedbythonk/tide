@@ -13,8 +13,13 @@ struct HomeView: View {
             // Not lazy: a lazy stack guessed the height of shelves above the screen and
             // corrected it while scrolling back up, so the page jumped near the top.
             VStack(alignment: .leading, spacing: 30) {
-                HStack {
-                    Text(greeting).font(.system(size: 30, weight: .bold))
+              Cascade {
+                HStack(alignment: .bottom) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(Date.now.formatted(.dateTime.weekday(.wide)))
+                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                        Text(greeting).font(.system(size: 30, weight: .bold))
+                    }
                     Spacer()
                     Button { customizing = true } label: {
                         Label("Customize", systemImage: "slider.horizontal.3")
@@ -27,12 +32,15 @@ struct HomeView: View {
                 MoodField(placeholder: "What do you want to hear?")
                     .padding(.horizontal, 24)
 
+                // The first song list (Listen again) shows as covers; the rest as lists.
+                let coverShelf = shelves.first(where: \.isSongList)?.id
                 ForEach(shelves) { shelf in
                     VStack(alignment: .leading, spacing: 12) {
                         SectionHeader(shelf: shelf) { customizing = true }
-                        ShelfContent(shelf: shelf)
+                        ShelfContent(shelf: shelf, asCovers: shelf.id == coverShelf)
                     }
                 }
+              }
             }
             .padding(.top, 50)
             .padding(.bottom, 20)
@@ -71,9 +79,10 @@ struct ShelfContent: View {
     @Environment(Player.self) private var player
     @Environment(Router.self) private var router
     let shelf: HomeShelf
+    var asCovers = false
 
     var body: some View {
-        if shelf.isSongList {
+        if shelf.isSongList, !asCovers {
             SongGrid(songs: shelf.songs)
         } else {
             Shelf {
@@ -126,14 +135,19 @@ struct ShelfPageView: View {
             .padding(.horizontal, 24)
             .padding(.top, 56)
             .padding(.bottom, 8)
+            .tideRise(order: 0)
             if let items {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 20, alignment: .top)],
                               alignment: .leading, spacing: 24) {
-                        ForEach(items) { ShelfItemCard(item: $0, square: true) }
+                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                            ShelfItemCard(item: item, square: true).tideRise(order: index + 1)
+                        }
                     }
                     .padding(24)
                 }
+                // The cards come in after a load: their own arrival.
+                .tideArrivalScope()
                 .transition(.opacity)
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)

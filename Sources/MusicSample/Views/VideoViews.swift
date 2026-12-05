@@ -20,8 +20,18 @@ struct VideoSurface: View {
         return router.miniPlayerHidden ? nil : .mini
     }
 
+    @Environment(\.videoHeld) private var held
+
     var body: some View {
-        VideoHostView(video: player.engine.videoView, owns: owner == role)
+        // While its place is flying, the cover stands in: the video is an AppKit
+        // view and doesn't follow SwiftUI's move and scale.
+        if held {
+            Color.black
+                .overlay { if let url = player.current?.artwork { CachedImage(url: url, maxPixelSize: 600) } }
+                .clipped()
+        } else {
+            VideoHostView(video: player.engine.videoView, owns: owner == role)
+        }
     }
 }
 

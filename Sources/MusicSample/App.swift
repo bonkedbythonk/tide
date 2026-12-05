@@ -11,6 +11,7 @@ struct MusicSampleApp: App {
     @State private var wallpaper = WallpaperStore()
     @State private var spotify = SpotifySync()
     @State private var tvServer = TVServer()
+    @State private var sidebar = SidebarState()
 
     /// ⌘1–⌘9: the fixed sections, then your playlists in sidebar order.
     private var goTargets: [(String, Route)] {
@@ -35,6 +36,7 @@ struct MusicSampleApp: App {
                 .environment(wallpaper)
                 .environment(spotify)
                 .environment(tvServer)
+                .environment(sidebar)
                 .frame(minWidth: 1000, minHeight: 640)
                 // Once the library is in, so the sync can read your playlists.
                 .task(id: library.state == .ready) {
@@ -55,6 +57,10 @@ struct MusicSampleApp: App {
             // Settings is a page in the window, not a separate settings window.
             CommandGroup(replacing: .appSettings) {
                 Button("Settings…") { router.go(.settings) }.keyboardShortcut(",", modifiers: .command)
+            }
+            CommandGroup(replacing: .sidebar) {
+                Button(sidebar.pinned ? "Hide Sidebar" : "Show Sidebar") { sidebar.togglePinned() }
+                    .keyboardShortcut("s", modifiers: [.control, .command])
             }
             CommandMenu("Playback") {
                 // Space and the other single keys are handled by KeyboardShortcuts (press ?).
@@ -101,6 +107,7 @@ struct RootView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var canvasSize = CGSize.zero
     @Environment(Router.self) private var router
+    @Environment(SidebarState.self) private var sidebar
     @State private var swipe = SwipeTracker()
 
     private var content: some View {
@@ -110,12 +117,13 @@ struct RootView: View {
             DetailView()
                 .environment(\.colorScheme, wallpaper.isActive ? .dark : colorScheme)
             if router.showNowPlaying {
+                // A fade: the cover growing out of the bar is the movement.
                 NowPlayingView()
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(NowPlayingTransition())
                     .zIndex(1)
             }
         }
-        .animation(.easeOut(duration: 0.22), value: router.current)
+        .animation(.tide(.page), value: router.current)
         .inspector(isPresented: Binding(
             get: { router.panelVisible && !router.showNowPlaying },
             set: { router.panelVisible = $0 }
@@ -141,30 +149,29 @@ struct RootView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Group {
+            // One layout in both modes: the rail, then the page. Over a wallpaper both float
+            // as see-through panels; FrameShade behind them darkens the rest.
+            HStack(spacing: 0) {
                 if wallpaper.isActive {
-                    // Over a wallpaper: our own side-by-side layout of floating panels (the
-                    // system split view draws a divider seam that can't be styled away).
-                    // The panels are see-through; FrameShade behind them darkens the rest.
-                    HStack(spacing: 0) {
-                        SidebarView()
-                            .frame(width: PanelStyle.sidebarWidth)
-                            .padding([.leading, .top, .bottom], PanelStyle.margin)
-                            // Up to the window's top edge, window buttons inside the panel.
-                            .ignoresSafeArea(.container, edges: .top)
-                            .environment(\.colorScheme, .dark)
-                        content
-                            .clipShape(RoundedRectangle(cornerRadius: PanelStyle.radius, style: .continuous))
-                            .padding(PanelStyle.margin)
-                            .ignoresSafeArea(.container, edges: .top)
-                    }
+                    NavRail()
+                        .padding([.leading, .top, .bottom], PanelStyle.margin)
+                        // Up to the window's top edge, window buttons inside the panel.
+                        .ignoresSafeArea(.container, edges: .top)
+                        .environment(\.colorScheme, .dark)
+                        // Above the page, so name labels and the dragged-open panel show over it.
+                        .zIndex(1)
+                    content
+                        .clipShape(RoundedRectangle(cornerRadius: PanelStyle.radius, style: .continuous))
+                        .padding(PanelStyle.margin)
+                        .ignoresSafeArea(.container, edges: .top)
                 } else {
-                    NavigationSplitView {
-                        SidebarView()
-                            .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 300)
-                    } detail: {
-                        content
-                    }
+                    NavRail()
+                        .background(.bar)
+                        .ignoresSafeArea(.container, edges: .top)
+                        .zIndex(1)
+                    Divider().ignoresSafeArea(.container, edges: .top)
+                    content
+                        .ignoresSafeArea(.container, edges: .top)
                 }
             }
             if !wallpaper.isActive { Divider() }
@@ -175,7 +182,8 @@ struct RootView: View {
             if wallpaper.isActive {
                 ZStack {
                     WallpaperBackground()
-                    FrameShade()
+                    RailFrameShade(railWidth: sidebar.width)
+                        .fill(Color.black.opacity(0.5), style: FillStyle(eoFill: true))
                     WindowButtonsLowered()
                 }
                 // Into the title-bar strip too, which otherwise showed lighter.
@@ -202,16 +210,19 @@ struct RootView: View {
             if player.videoMode, player.current != nil, !router.showNowPlaying, !router.videoFullscreen,
                !router.miniPlayerHidden {
                 VideoMiniPlayer()
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { router.miniVideoFrame = $0 }
                     .padding(.trailing, 20)
                     .padding(.bottom, 96)
-                    .transition(.scale(scale: 0.85, anchor: .bottomTrailing).combined(with: .opacity))
+                    // Now Playing's video shrinks into this spot as it fades in.
+                    .transition(.opacity)
             }
         }
         .animation(.spring(duration: 0.4, bounce: 0), value: router.showNowPlaying)
         .onChange(of: player.videoMode) { _, on in if on { router.miniPlayerHidden = false } }
         .overlay {
             if router.videoFullscreen {
-                VideoFullscreenView().transition(.opacity)
+                VideoFullscreenView()
+                    .transition(GrowFrom(source: router.showNowPlaying ? router.nowPlayingCoverFrame : router.miniVideoFrame))
             }
         }
         .animation(.easeInOut(duration: 0.25), value: router.videoFullscreen)
@@ -224,7 +235,7 @@ struct RootView: View {
                     .background(.regularMaterial, in: Capsule())
                     .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
                     .padding(.bottom, 96)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(Motion.reduce ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
         .overlay {
@@ -249,6 +260,18 @@ struct RootView: View {
         .sheet(item: Binding(get: { router.infoSong }, set: { router.infoSong = $0 })) { SongInfoView(song: $0) }
         .onAppear {
             swipe.install(router: router, player: player)
+            router.railIndex = { [library] route in
+                switch route {
+                case .home: 0
+                case .search: 1
+                case .library: 2
+                case .history: 3
+                case .liked: 4
+                case .page(let id): library.playlists.firstIndex { $0.id == id }.map { $0 + 5 }
+                case .settings: 1000
+                case .shelf: nil
+                }
+            }
             KeyboardShortcuts.install(player: player, router: router)
             player.radio = { [library] in await library.radio(after: $0) }
             player.moodSongs = { [library] prompt in
@@ -312,10 +335,8 @@ struct DetailView: View {
                 }
             }
         }
-        .transition(.asymmetric(
-            insertion: .opacity.combined(with: .offset(y: 10)),
-            removal: .opacity
-        ))
+        .tideArrivalScope()
+        .transition(.tidePage(from: router.pageEdge))
         .id(router.current)
         .navigationTitle(title)
     }

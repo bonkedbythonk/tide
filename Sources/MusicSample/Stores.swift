@@ -1360,6 +1360,17 @@ struct TextPrompt {
     var infoSong: Song?
     var backStack: [Route] = []
     var forwardStack: [Route] = []
+    /// The edge the next page comes in from: up or down the rail between its places,
+    /// sideways for going deeper (an artist, an album) and back out.
+    @ObservationIgnored var pageEdge = Edge.bottom
+    /// A route's place in the rail, nil for pages not in it. Set by RootView.
+    @ObservationIgnored var railIndex: (Route) -> Int? = { _ in nil }
+    /// Where the player bar's cover is, for Now Playing's cover to grow out of.
+    @ObservationIgnored var barCoverFrame = CGRect.zero
+    /// Where the floating video player is, for Now Playing's video to grow out of.
+    @ObservationIgnored var miniVideoFrame = CGRect.zero
+    /// Where Now Playing's cover or video is, for fullscreen to grow out of.
+    @ObservationIgnored var nowPlayingCoverFrame = CGRect.zero
     var showNowPlaying = false
     var panelVisible = false
     var panelTab = PanelTab.queue
@@ -1402,6 +1413,7 @@ struct TextPrompt {
     func go(_ route: Route) {
         showNowPlaying = false
         guard route != current else { return }
+        pageEdge = edge(from: current, to: route, forward: true)
         backStack.append(current)
         forwardStack.removeAll()
         current = route
@@ -1422,12 +1434,19 @@ struct TextPrompt {
     func goBack() {
         if showNowPlaying { showNowPlaying = false; return }
         guard let r = backStack.popLast() else { return }
+        pageEdge = edge(from: current, to: r, forward: false)
         forwardStack.append(current)
         current = r
     }
 
+    private func edge(from: Route, to: Route, forward: Bool) -> Edge {
+        if let a = railIndex(from), let b = railIndex(to) { return b > a ? .bottom : .top }
+        return forward ? .trailing : .leading
+    }
+
     func goForward() {
         guard let r = forwardStack.popLast() else { return }
+        pageEdge = edge(from: current, to: r, forward: true)
         backStack.append(current)
         current = r
     }

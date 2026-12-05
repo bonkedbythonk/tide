@@ -58,6 +58,9 @@ struct NowPlayingInfo: View {
                             MixCover(mix: mix, to: s).id(mix.began)
                         } else {
                             Artwork(hue: s.hue, url: s.artwork, side: 52, radius: 6)
+                                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                                    router.barCoverFrame = $0
+                                }
                         }
                     }
                         .overlay(alignment: .topTrailing) {
@@ -890,7 +893,7 @@ struct NowPlayingView: View {
                             } else {
                                 Artwork(hue: s.hue, url: s.artwork, side: 340, radius: 14)
                                     .shadow(color: .black.opacity(0.35), radius: 24, y: 10)
-                                    .scaleEffect(player.isPlaying ? 1 : 0.94)
+                                    .scaleEffect(player.isPlaying || Motion.reduce ? 1 : 0.94)
                                     .animation(.spring(duration: 0.5, bounce: 0.25), value: player.isPlaying)
                                     .onHover { router.pointerOverPlayerSong = $0 }
                             }
@@ -899,9 +902,8 @@ struct NowPlayingView: View {
                         .contextMenu { SongMenu(songs: [s]) }
                         .draggable(library.dragPayload([s])) { DragPreview(songs: [s]) }
                         .background { if !player.videoMode { CoverLight().frame(width: 820, height: 820) } }
-                        .transition(.push(from: player.skipForward ? .trailing : .leading))
-                        .scaleEffect(appeared ? 1 : 0.85)
-                        .opacity(appeared ? 1 : 0)
+                        .transition(Motion.reduce ? .opacity : .push(from: player.skipForward ? .trailing : .leading))
+                        .modifier(GrowFromBar())
 
                         PillSwitch(options: [("Song", false), ("Video", true)],
                                    selection: Binding(get: { player.videoMode }, set: { player.videoMode = $0 }))
@@ -958,7 +960,7 @@ struct NowPlayingView: View {
                     }
                     .frame(maxWidth: .infinity)
                     .animation(.snappy(duration: 0.25), value: router.panelTab)
-                    .offset(y: appeared ? 0 : 30)
+                    .offset(y: appeared || Motion.reduce ? 0 : 30)
                     .opacity(appeared ? 1 : 0)
                     .transition(.opacity.combined(with: .move(edge: .trailing)))
                     }
@@ -993,8 +995,9 @@ struct NowPlayingView: View {
                 .environment(\.colorScheme, .dark)
             }
         }
+        .tideArrivalScope()
         .onAppear {
-            withAnimation(.spring(duration: 0.55, bounce: 0.2).delay(0.05)) { appeared = true }
+            withAnimation(Motion.reduce ? Motion.reducedFade : .spring(duration: 0.55, bounce: 0.2).delay(0.05)) { appeared = true }
             // The Video switch lives here; start fetching the video now so it's quick.
             if let s = player.current, !player.videoMode { player.prefetch(s, video: true) }
         }

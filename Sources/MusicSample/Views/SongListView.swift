@@ -83,13 +83,14 @@ struct SongListView: View {
         // froze Tide for seconds on long lists like Liked Songs and History.
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 0) {
-            header(visibleSongs)
+            header(visibleSongs).tideRise(order: 0)
             if page.id.hasPrefix("UC"), !rows.isEmpty {
                 Text("Top songs").font(.title3.bold()).padding(.horizontal, 32).padding(.bottom, 10)
             }
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, item in
                 row(item, in: rows, playlist: visibleSongs, suggested: suggestedSongs)
                     .modifier(PanelRow(index: index, count: rows.count, on: wallpaper.isActive))
+                    .tideRise(order: index + 1)
             }
             if !suggestions.isEmpty {
                 Text("Suggestions")
@@ -119,8 +120,6 @@ struct SongListView: View {
             library.add(ids, to: playlistID)
             return true
         }
-        .opacity(appeared ? 1 : 0)
-        .offset(y: appeared ? 0 : 8)
         .onAppear {
             // Quick: a long entrance read as the page loading slowly.
             withAnimation(.easeOut(duration: 0.18)) { appeared = true }
@@ -173,12 +172,12 @@ struct SongListView: View {
     private func header(_ visible: [Song]) -> some View {
         let minutes = Int(visible.reduce(0) { $0 + $1.duration } / 60)
         return HStack(alignment: .bottom, spacing: 20) {
-            Artwork(hue: Double(page.id.stableHash % 1000) / 1000, url: page.artwork, side: 150, radius: 10)
-                .shadow(color: .black.opacity(0.2), radius: 10, y: 4)
-                .scaleEffect(appeared ? 1 : 0.8, anchor: .bottomLeading)
+            Artwork(hue: Double(page.id.stableHash % 1000) / 1000, url: page.artwork, side: 200, radius: 12)
+                .shadow(color: .black.opacity(0.3), radius: 18, y: 8)
+                .scaleEffect(appeared || Motion.reduce ? 1 : 0.8, anchor: .bottomLeading)
                 .opacity(appeared ? 1 : 0)
             VStack(alignment: .leading, spacing: 6) {
-                Text(page.title).font(.system(size: 34, weight: .bold)).lineLimit(1)
+                Text(page.title).font(.system(size: 48, weight: .bold)).lineLimit(1).minimumScaleFactor(0.6)
                 // An artist page lists only their top songs, so a count would mislead.
                 let isArtist = page.id.hasPrefix("UC")
                 Text([page.subtitle, isArtist ? "" : "\(visible.count) songs",
@@ -288,7 +287,7 @@ struct SongListView: View {
                 .controlSize(.large)
                 .padding(.top, 6)
             }
-            .offset(x: appeared ? 0 : -16)
+            .offset(x: appeared || Motion.reduce ? 0 : -16)
             .opacity(appeared ? 1 : 0)
             Spacer()
         }
@@ -324,22 +323,26 @@ struct LibraryView: View {
             .padding(.horizontal, 24)
             .padding(.top, 56)
             .padding(.bottom, 8)
+            .tideRise(order: 0)
             Group {
                 if tab == .songs {
                     PageView(id: Library.librarySongsID)
                 } else {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 20)], alignment: .leading, spacing: 24) {
-                        ForEach(tab == .playlists ? library.playlists : tab == .albums ? library.savedAlbums : library.libraryArtists) {
-                            MediaItemCard(item: $0)
+                        let items = tab == .playlists ? library.playlists : tab == .albums ? library.savedAlbums : library.libraryArtists
+                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                            MediaItemCard(item: item).tideRise(order: index + 1)
                         }
                     }
                     .padding(24)
                 }
                 }
             }
+            // Each tab is an arrival of its own, so its cards rise in too.
+            .tideArrivalScope()
             .id(tab)
-            .transition(.opacity.combined(with: .offset(y: 8)))
+            .transition(.opacity)
         }
         .animation(.snappy(duration: 0.25), value: tab)
         .task(id: tab) { if tab == .artists, library.libraryArtists.isEmpty { await library.loadLibraryArtists() } }
@@ -350,7 +353,8 @@ struct SearchView: View {
     @Environment(Library.self) private var library
     @Environment(Router.self) private var router
     @State private var query = ""
-    @State private var shelves: [HomeShelf] = []
+    @State private var shelves: [HomeShelf] = [] { didSet { resultsVersion += 1 } }
+    @State private var resultsVersion = 0
     @State private var searching = false
     @State private var suggestions: [String] = []
     /// The search last picked or submitted; suggestions stay hidden while it's in the field.
@@ -366,6 +370,7 @@ struct SearchView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
+              Cascade {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
                         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -443,12 +448,20 @@ struct SearchView: View {
                         }
                     }
                 }
-                ForEach(shelves) { shelf in
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(shelf.title).font(.title2.bold()).padding(.horizontal, 24)
-                        ShelfContent(shelf: shelf)
+              }
+                // New results are an arrival of their own.
+                VStack(alignment: .leading, spacing: 26) {
+                    Cascade {
+                        ForEach(shelves) { shelf in
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text(shelf.title).font(.title2.bold()).padding(.horizontal, 24)
+                                ShelfContent(shelf: shelf)
+                            }
+                        }
                     }
                 }
+                .tideArrivalScope()
+                .id(resultsVersion)
             }
             .padding(.top, 50)
             .padding(.bottom, 20)

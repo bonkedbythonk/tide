@@ -626,17 +626,6 @@ import SwiftUI
         showToast(songs.count == 1 ? "Playing next: \(songs[0].title)" : "Playing \(songs.count) songs next")
     }
 
-    /// A Spotify search for the song, copied for friends on Spotify.
-    @MainActor
-    func copySpotifyLink(_ song: Song) {
-        // Only unreserved ASCII stays as is: chat apps end a link at "(", ")" or "&".
-        let unreserved = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
-        let query = "\(song.title) \(song.artist)".addingPercentEncoding(withAllowedCharacters: unreserved) ?? ""
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString("https://open.spotify.com/search/\(query)", forType: .string)
-        showToast("Spotify link copied")
-    }
-
     /// Writes a changed page to disk, so the next launch doesn't show the old version.
     @MainActor
     private func keep(_ pageID: String) {

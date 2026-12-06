@@ -9,7 +9,6 @@ struct MusicSampleApp: App {
     @State private var home = HomeConfig()
     @State private var lyrics = LyricsStore()
     @State private var wallpaper = WallpaperStore()
-    @State private var spotify = SpotifySync()
     @State private var tvServer = TVServer()
     @State private var sidebar = SidebarState()
 
@@ -34,14 +33,9 @@ struct MusicSampleApp: App {
                 .environment(home)
                 .environment(lyrics)
                 .environment(wallpaper)
-                .environment(spotify)
                 .environment(tvServer)
                 .environment(sidebar)
                 .frame(minWidth: 1000, minHeight: 640)
-                // Once the library is in, so the sync can read your playlists.
-                .task(id: library.state == .ready) {
-                    if library.state == .ready { await spotify.start(library) }
-                }
                 .onAppear {
                     NSApp.activate(ignoringOtherApps: true)
                     NowPlayingCenter.lyrics = lyrics

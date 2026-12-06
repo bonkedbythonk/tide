@@ -50,6 +50,8 @@ struct MusicSampleApp: App {
                 }
         }
         .defaultSize(width: 1280, height: 820)
+        // Always opens at that size in the middle of the screen, not where it was left.
+        .restorationBehavior(.disabled)
         // No top bar, like anicat: content runs to the top edge and the window
         // buttons sit over the sidebar.
         .windowStyle(.hiddenTitleBar)
@@ -132,6 +134,15 @@ struct RootView: View {
                 .inspectorColumnWidth(min: 260, ideal: 310, max: 420)
                 .environment(\.colorScheme, wallpaper.isActive ? .dark : colorScheme)
         }
+        // Acts as the title bar, clear of the back/forward buttons and Now Playing's corner buttons.
+        .overlay(alignment: .top) {
+            HStack(spacing: 0) {
+                Color.clear.frame(width: 100)
+                WindowDragArea()
+                Color.clear.frame(width: 56)
+            }
+            .frame(height: 30)
+        }
         .overlay(alignment: .topLeading) {
             if !router.showNowPlaying {
                 HStack(spacing: 6) {
@@ -154,6 +165,7 @@ struct RootView: View {
             HStack(spacing: 0) {
                 if wallpaper.isActive {
                     NavRail()
+                        .overlay(alignment: .top) { WindowDragArea().frame(height: 30) }
                         .padding([.leading, .top, .bottom], PanelStyle.margin)
                         // Up to the window's top edge, window buttons inside the panel.
                         .ignoresSafeArea(.container, edges: .top)
@@ -166,6 +178,7 @@ struct RootView: View {
                         .ignoresSafeArea(.container, edges: .top)
                 } else {
                     NavRail()
+                        .overlay(alignment: .top) { WindowDragArea().frame(height: 30) }
                         .background(.bar)
                         .ignoresSafeArea(.container, edges: .top)
                         .zIndex(1)
@@ -188,6 +201,8 @@ struct RootView: View {
                 }
                 // Into the title-bar strip too, which otherwise showed lighter.
                 .ignoresSafeArea()
+                // Clicks on it go to the title bar: dragging and double-clicking the top work.
+                .allowsHitTesting(false)
             }
         }
         .background {
@@ -404,4 +419,34 @@ struct NavCircleButton: View {
         .opacity(enabled ? 1 : 0.4)
         .disabled(!enabled)
     }
+}
+
+/// The top of the window, handed to the real (hidden) title bar. Tide draws over the
+/// title bar, and the view under a click decides whether macOS may move the window
+/// from there; this one says yes, so dragging behaves as in any Mac window (a filled
+/// or tiled window shrinks back when dragged off the edge).
+struct WindowDragArea: NSViewRepresentable {
+    final class DragView: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+
+        // The drag is macOS's own; the title bar's double-click isn't, so it is done
+        // here, as set in System Settings > Desktop & Dock.
+        override func mouseDown(with event: NSEvent) {
+            guard event.clickCount == 2, let window else { return super.mouseDown(with: event) }
+            switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+            case "Minimize": window.performMiniaturize(nil)
+            case "None": break
+            default:
+                // Window > Fill and Window > Move & Resize > Return to Previous Size: a real
+                // tile, so dragging it off the edge shrinks it back too. AppKit has no public
+                // call for them; plain zoom if they are ever gone.
+                let filled = window.screen.map { window.frame.insetBy(dx: -4, dy: -4).contains($0.visibleFrame) } ?? false
+                let tile = NSSelectorFromString(filled ? "_zoomUntile:" : "_zoomFill:")
+                if window.responds(to: tile) { window.perform(tile, with: nil) } else { window.performZoom(nil) }
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> DragView { DragView() }
+    func updateNSView(_ view: DragView, context: Context) {}
 }

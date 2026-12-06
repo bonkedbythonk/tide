@@ -206,13 +206,17 @@ private struct RailColumn: View {
             .help("⌃⌘S")
             RailItem(title: "Settings", route: .settings, expanded: expanded, scope: id) { RailSymbol("gearshape") }
         }
-        .padding(.top, 46)
+        .padding(.top, 10)
         .padding(.bottom, 12)
         .padding(.horizontal, expanded ? 10 : 0)
         .frame(maxHeight: .infinity, alignment: .top)
         // Over the gaps between items too, so a drag there keeps the panel open.
         .contentShape(Rectangle())
         .dropDestination(for: String.self) { _, _ in false } isTargeted: { sidebar.dragTarget("\(id)-column", $0) }
+        // Outside the drop area: the top around the window buttons is left to the title
+        // bar, so dragging and double-clicking it work as in any window (filled or tiled
+        // windows dragged off the edge go back to their size).
+        .padding(.top, 36)
         .clipped()
     }
 }

@@ -15,6 +15,12 @@ enum RailMetrics {
     var dragOpen = false
     /// The rail item whose name label shows.
     var hoverID: String?
+    /// The playlist being dragged to a new place in the list, read from the drag itself
+    /// so a song dragged later is never taken for it.
+    var draggingPlaylist: String? {
+        guard let s = NSPasteboard(name: .drag).string(forType: .string), s.hasPrefix("playlist:") else { return nil }
+        return String(s.dropFirst(9))
+    }
 
     @ObservationIgnored private var hoverTask: Task<Void, Never>?
     @ObservationIgnored private var targets: Set<String> = []
@@ -185,10 +191,16 @@ private struct RailColumn: View {
                     }
                     ForEach(library.playlists) { p in
                         RailItem(title: p.title, route: .page(p.id), expanded: expanded, scope: id,
-                                 onDrop: { library.add($0, to: p.id) }, cover: true) {
+                                 onDrop: { library.add($0, to: p.id) }, cover: true,
+                                 onReorder: {
+                                     guard let dragged = sidebar.draggingPlaylist else { return }
+                                     withAnimation(.snappy(duration: 0.2)) { library.movePlaylist(dragged, to: p.id) }
+                                 }) {
                             Artwork(hue: p.hue, url: p.artwork, side: expanded ? 24 : 36,
                                     radius: expanded ? 5 : 8, symbol: nil)
                         }
+                        // Dragged over the other playlists, it moves into place as it goes.
+                        .draggable("playlist:\(p.id)")
                         .contextMenu { Button("Copy Link") { library.copyLink(p.id) } }
                     }
                     RailItem(title: "New Playlist", route: nil, expanded: expanded, scope: id,
@@ -212,7 +224,11 @@ private struct RailColumn: View {
         .frame(maxHeight: .infinity, alignment: .top)
         // Over the gaps between items too, so a drag there keeps the panel open.
         .contentShape(Rectangle())
-        .dropDestination(for: String.self) { _, _ in false } isTargeted: { sidebar.dragTarget("\(id)-column", $0) }
+        .dropDestination(for: String.self) { _, _ in
+            let reordering = sidebar.draggingPlaylist != nil
+            sidebar.dropped()
+            return reordering
+        } isTargeted: { sidebar.dragTarget("\(id)-column", $0) }
         // Outside the drop area: the top around the window buttons is left to the title
         // bar, so dragging and double-clicking it work as in any window (filled or tiled
         // windows dragged off the edge go back to their size).
@@ -242,6 +258,8 @@ private struct RailItem<Icon: View>: View {
     var action: (() -> Void)?
     var onDrop: (([String]) -> Void)?
     var cover = false
+    /// For a playlist: moves the playlist being dragged to this one's place.
+    var onReorder: (() -> Void)?
     @ViewBuilder let icon: Icon
     @State private var hovering = false
     @State private var targeted = false
@@ -249,27 +267,24 @@ private struct RailItem<Icon: View>: View {
     var body: some View {
         let selected = route != nil && router.current == route && !router.showNowPlaying
         let key = "\(scope)-\(title)-\(route.map { "\($0)" } ?? "")"
-        Button {
-            sidebar.hoverID = nil
-            if let action { action() } else if let route { router.go(route) }
-            if sidebar.dragOpen { sidebar.dropped() }
-        } label: {
-            HStack(spacing: 10) {
-                icon
-                if expanded {
-                    Text(title)
-                        .fontWeight(selected ? .semibold : .regular)
-                        .lineLimit(1)
-                        .transition(.opacity)
-                    Spacer(minLength: 0)
-                }
+        // A tap, not a Button: a Button keeps the mouse, so a playlist couldn't be dragged.
+        HStack(spacing: 10) {
+            icon
+            if expanded {
+                Text(title)
+                    .fontWeight(selected ? .semibold : .regular)
+                    .lineLimit(1)
+                    .transition(.opacity)
+                Spacer(minLength: 0)
             }
-            .padding(.horizontal, expanded ? 8 : 0)
-            .frame(width: expanded ? nil : 48, height: expanded ? 32 : 44)
-            .frame(maxWidth: expanded ? .infinity : nil, alignment: .leading)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, expanded ? 8 : 0)
+        .frame(width: expanded ? nil : 48, height: expanded ? 32 : 44)
+        .frame(maxWidth: expanded ? .infinity : nil, alignment: .leading)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: open)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { open() }
         .foregroundStyle(selected ? Color.primary : Color.primary.opacity(0.8))
         .background {
             RoundedRectangle(cornerRadius: expanded ? 7 : 10, style: .continuous).fill(
@@ -293,15 +308,26 @@ private struct RailItem<Icon: View>: View {
         }
         .anchorPreference(key: RailLabelKey.self, value: .bounds) { expanded ? [:] : [key: RailLabel(title: title, anchor: $0)] }
         .dropDestination(for: String.self) { items, _ in
+            if sidebar.draggingPlaylist != nil {
+                sidebar.dropped()
+                return onReorder != nil
+            }
             let ids = SongDrag.ids(from: items)
             guard let onDrop, !ids.isEmpty else { return false }
             onDrop(ids)
             sidebar.dropped()
             return true
         } isTargeted: { on in
-            targeted = on && onDrop != nil
+            targeted = on && onDrop != nil && sidebar.draggingPlaylist == nil
+            if on { onReorder?() }
             sidebar.dragTarget(key, on)
         }
+    }
+
+    private func open() {
+        sidebar.hoverID = nil
+        if let action { action() } else if let route { router.go(route) }
+        if sidebar.dragOpen { sidebar.dropped() }
     }
 }
 

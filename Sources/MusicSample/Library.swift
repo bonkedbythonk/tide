@@ -39,7 +39,7 @@ import SwiftUI
     func start() async {
         if Demo.isOn {
             home = Demo.home
-            playlists = Demo.playlists
+            playlists = Self.ordered(Demo.playlists)
             savedAlbums = Demo.savedAlbums
             pages = Demo.pages
             Demo.songs.forEach(remember)
@@ -55,7 +55,7 @@ import SwiftUI
         // Last session's library shows at once; the refresh below replaces it.
         if let snapshot = DiskCache.load(Snapshot.self, "library") {
             home = snapshot.home
-            playlists = snapshot.playlists
+            playlists = Self.ordered(snapshot.playlists)
             savedAlbums = snapshot.savedAlbums
             home.forEach { $0.songs.forEach(remember) }
             if let likedPage = DiskCache.load(PageData.self, "page2-" + Self.likedID) {
@@ -89,8 +89,8 @@ import SwiftUI
                 token = YTParse.continuation(json)
             }
             home = shelves
-            playlists = YTParse.cards(try await playlistJSON)
-                .filter { $0.id.hasPrefix("VL") && $0.id != Self.likedID && $0.id != "VLSE" }
+            playlists = Self.ordered(YTParse.cards(try await playlistJSON)
+                .filter { $0.id.hasPrefix("VL") && $0.id != Self.likedID && $0.id != "VLSE" })
             savedAlbums = YTParse.cards(try await albumJSON).filter { $0.kind == .album }
             home.forEach { $0.songs.forEach(remember) }
             state = .ready
@@ -348,6 +348,23 @@ import SwiftUI
         return SongDrag.payload(songs.map(\.id))
     }
     func playlist(_ id: String) -> MediaItem? { playlists.first { $0.id == id } }
+
+    /// Playlists in the order they were dragged into in the sidebar (kept on this Mac only);
+    /// ones made since stay on top, in YouTube's order.
+    private static func ordered(_ list: [MediaItem]) -> [MediaItem] {
+        let rank = Dictionary(Prefs.strings("playlistOrder").enumerated().map { ($1, $0) }) { a, _ in a }
+        return list.enumerated()
+            .sorted { (rank[$0.element.id] ?? -1, $0.offset) < (rank[$1.element.id] ?? -1, $1.offset) }
+            .map(\.element)
+    }
+
+    /// Puts a dragged playlist where `target` is.
+    func movePlaylist(_ id: String, to target: String) {
+        guard id != target, let from = playlists.firstIndex(where: { $0.id == id }),
+              let to = playlists.firstIndex(where: { $0.id == target }) else { return }
+        playlists.move(fromOffsets: [from], toOffset: to > from ? to + 1 : to)
+        Prefs.set(playlists.map(\.id), "playlistOrder")
+    }
 
     func isLiked(_ id: String) -> Bool { liked.contains(id) }
 

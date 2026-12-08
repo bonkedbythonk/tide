@@ -302,7 +302,7 @@ struct RootView: View {
             if let song = library.home.first?.songs.first { player.prefetch(song) }
         }
         // Lyrics load with every song, so Now Playing knows up front whether there are any.
-        .onChange(of: player.current?.id, initial: true) { wallpaper.songChanged(cover: player.current?.artwork) }
+        .onChange(of: player.current?.id, initial: true) { wallpaper.songChanged(cover: player.current?.artwork, song: player.current) }
         .task(id: player.current?.id) {
             guard let song = player.current else { return }
             for _ in 0..<15 where player.duration <= 0 { try? await Task.sleep(for: .milliseconds(200)) }

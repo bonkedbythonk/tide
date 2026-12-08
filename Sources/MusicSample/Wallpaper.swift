@@ -3,8 +3,8 @@ import ImageIO
 import SwiftUI
 
 /// A wallpaper behind the app: off, the playing song's cover, your own image, or a
-/// shuffle through one of Pinstill's boards (Pinstill downloads, crops and upscales
-/// a Pinterest board into a folder; this only reads that folder).
+/// shuffle through a Pinterest board that `PinterestDownloader` keeps filled in
+/// Application Support (the boards are the ones Pinstill follows).
 @Observable final class WallpaperStore {
     enum Source: String, CaseIterable, Identifiable {
         case off, coverArt, pinstill, image
@@ -13,18 +13,19 @@ import SwiftUI
             switch self {
             case .off: "None"
             case .coverArt: "Song's cover art"
-            case .pinstill: "Pinstill board"
+            case .pinstill: "Pinterest board"
             case .image: "Your own image"
             }
         }
     }
 
     enum Shuffle: String, CaseIterable, Identifiable {
-        case matchSong, everySong, every5Minutes, every30Minutes, manual
+        case matchSong, matchMood, everySong, every5Minutes, every30Minutes, manual
         var id: String { rawValue }
         var label: String {
             switch self {
             case .matchSong: "Every song, matching its cover"
+            case .matchMood: "Every song, matching its mood"
             case .everySong: "Every song"
             case .every5Minutes: "Every 5 minutes"
             case .every30Minutes: "Every 30 minutes"
@@ -96,7 +97,10 @@ import SwiftUI
     /// The cover's three main colours, for the light behind it in Now Playing.
     private(set) var coverPalette: [Color] = []
 
+    /// Fills each board's folder with new pins by itself.
+    let downloader = PinterestDownloader()
     @ObservationIgnored private var coverURL: URL?
+    @ObservationIgnored private var song: Song?
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var loadToken = 0
 
@@ -107,16 +111,22 @@ import SwiftUI
         loadBoards()
         refresh()
         restartTimer()
+        downloader.boardIDs = { [weak self] in self?.boards.map(\.id) ?? [] }
+        downloader.onNewPictures = { [weak self] in
+            guard let self, self.source == .pinstill, self.image == nil else { return }
+            self.refresh()
+        }
+        downloader.start()
     }
 
-    /// Reads the boards Pinstill follows from its own settings file.
+    /// Reads the boards Pinstill follows from its own settings file. Their pictures come
+    /// from Tide's own folder, not Pinstill's.
     func loadBoards() {
         let plist = FileManager.default.homeDirectoryForCurrentUser
             .appending(path: "Library/Preferences/io.github.bonkedbythonk.pinstill.plist")
         struct Link: Decodable {
             struct B: Decodable { let id: String; let name: String }
             let board: B
-            let folderPath: String
         }
         guard let data = try? Data(contentsOf: plist),
               let prefs = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
@@ -125,12 +135,13 @@ import SwiftUI
             boards = []
             return
         }
-        boards = decoded.map { Board(id: $0.board.id, name: $0.board.name, folder: URL(filePath: $0.folderPath)) }
+        boards = decoded.map { Board(id: $0.board.id, name: $0.board.name, folder: PinterestDownloader.folder(for: $0.board.id)) }
     }
 
     /// Called when the playing song changes.
-    func songChanged(cover: URL?) {
+    func songChanged(cover: URL?, song: Song? = nil) {
         coverURL = cover
+        self.song = song
         Task.detached(priority: .utility) { [weak self] in
             let image = if let cover { await ImageDecodeCache.shared.image(cover, maxPixelSize: 64) } else { CGImage?.none }
             let accent = image.flatMap { Self.accent($0, brightness: 0.95) }
@@ -149,6 +160,7 @@ import SwiftUI
         case .coverArt: refresh()
         case .pinstill where shuffle == .everySong: shuffleNow()
         case .pinstill where shuffle == .matchSong: matchCover()
+        case .pinstill where shuffle == .matchMood: matchMood()
         default: break
         }
     }
@@ -189,8 +201,23 @@ import SwiftUI
             ranked.sort { $0.distance < $1.distance }
             guard let pick = ranked.prefix(3).randomElement()?.file else { return }
             await MainActor.run { [weak self] in
-                guard let self, self.coverURL == cover, self.shuffle == .matchSong else { return }
+                guard let self, self.coverURL == cover, [.matchSong, .matchMood].contains(self.shuffle) else { return }
                 self.show(pick)
+            }
+        }
+    }
+
+    /// Shows a board picture that suits the song's mood (see `WallpaperMood`), or the
+    /// colour match when nothing fits or Apple Intelligence can't answer.
+    private func matchMood() {
+        guard source == .pinstill, let board = selectedBoard, let song else { return matchCover() }
+        let current = imageID
+        Task.detached(priority: .utility) { [weak self] in
+            let files = PinterestDownloader.pictures(in: board.folder)
+            let pick = await WallpaperMood.pick(for: song, files: files, boardID: board.id, avoiding: current)
+            await MainActor.run { [weak self] in
+                guard let self, self.song?.id == song.id, self.shuffle == .matchMood else { return }
+                if let pick { self.show(pick) } else { self.matchCover() }
             }
         }
     }
@@ -212,7 +239,12 @@ import SwiftUI
         case .off: show(nil)
         case .coverArt: show(coverURL)
         case .image: show(imagePath.flatMap { $0.isEmpty ? nil : URL(filePath: $0) })
-        case .pinstill: shuffle == .matchSong ? matchCover() : shuffleNow()
+        case .pinstill:
+            switch shuffle {
+            case .matchSong: matchCover()
+            case .matchMood: matchMood()
+            default: shuffleNow()
+            }
         }
     }
 
@@ -225,7 +257,7 @@ import SwiftUI
         timer = t
     }
 
-    /// Decodes at screen size off the main thread (Pinstill's upscaled images are large).
+    /// Decodes at screen size off the main thread.
     private func show(_ url: URL?) {
         loadToken += 1
         let token = loadToken
@@ -530,7 +562,7 @@ struct WallpaperSettings: View {
                 }
                 if wallpaper.source == .pinstill {
                     if wallpaper.boards.isEmpty {
-                        Text("Pinstill isn't set up yet. Link a Pinterest board in Pinstill first.")
+                        Text("No board yet. Link a Pinterest board in Pinstill first.")
                             .foregroundStyle(.secondary)
                     } else {
                         Picker("Board", selection: Binding(
@@ -539,6 +571,7 @@ struct WallpaperSettings: View {
                         )) {
                             ForEach(wallpaper.boards) { Text($0.name).tag($0.id) }
                         }
+                        PinterestSettingsRows(downloader: wallpaper.downloader, folder: wallpaper.selectedBoard?.folder)
                         Picker("Shuffle", selection: $wallpaper.shuffle) {
                             ForEach(WallpaperStore.Shuffle.allCases) { Text($0.label).tag($0) }
                         }
@@ -579,3 +612,39 @@ struct WallpaperSettings: View {
     }
 }
 
+/// The Pinterest account and how many pictures the board's folder holds.
+private struct PinterestSettingsRows: View {
+    let downloader: PinterestDownloader
+    let folder: URL?
+    @State private var signingIn = false
+
+    var body: some View {
+        LabeledContent("Pinterest") {
+            HStack {
+                if let name = downloader.username {
+                    Text("Signed in as \(name)").foregroundStyle(.secondary)
+                    Button("Sign Out") { Task { await downloader.signOut() } }
+                } else {
+                    Button("Sign In…") { signingIn = true }
+                }
+            }
+        }
+        .sheet(isPresented: $signingIn) { PinterestSignInSheet(downloader: downloader) }
+        if downloader.username != nil {
+            LabeledContent("Pictures") {
+                HStack {
+                    Text(status).foregroundStyle(downloader.problem == nil ? .secondary : Color.red)
+                    Button(downloader.checking ? "Checking…" : "Check Now") { Task { await downloader.check() } }
+                        .disabled(downloader.checking)
+                }
+            }
+        }
+    }
+
+    private var status: String {
+        if let problem = downloader.problem { return problem }
+        let count = folder.map { PinterestDownloader.pictures(in: $0).count } ?? 0
+        guard let date = downloader.lastChecked else { return "\(count)" }
+        return "\(count) · checked \(date.formatted(.relative(presentation: .named)))"
+    }
+}

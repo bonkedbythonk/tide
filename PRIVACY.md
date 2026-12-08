@@ -13,6 +13,7 @@ literals in `Sources/MusicSample/`, or are the ones yt-dlp contacts.
 | YouTube and its media servers (`www.youtube.com`, `*.googlevideo.com`), through yt-dlp | Playing a song, and fetching the next few songs ahead of time | Your IP, your account and the songs played |
 | Cover art hosts (`*.googleusercontent.com`, `i.ytimg.com`) | Showing covers | Your IP and the images loaded |
 | LRCLIB (`lrclib.net`) | Showing lyrics | Your IP and the song's title, artist, album and length |
+| Pinterest (`www.pinterest.com`, `i.pinimg.com`) | Only when signed in to Pinterest in Settings: signing in, then on launch and every 6 hours | Your IP, your Pinterest account and the boards Pinstill follows |
 
 ## What stays on your machine
 
@@ -23,7 +24,11 @@ literals in `Sources/MusicSample/`, or are the ones yt-dlp contacts.
 - `~/Library/Caches/MusicApp/images/`: downloaded cover art.
 - Settings and your last queue and position, in the app's preferences.
 - With a Pinstill wallpaper, Tide reads Pinstill's settings to find your
-  boards and reads the pictures in those folders. It changes nothing there.
+  boards. It changes nothing there.
+- Signed in to Pinterest: the session cookie in the app's own web view store
+  (kept apart from YouTube's), and up to 150 pictures per board in
+  `~/Library/Application Support/MusicApp/wallpapers/`. Sign Out (in Settings)
+  removes the Pinterest sign-in.
 
 Sign Out (in Settings) removes the sign-in cookies and the cached library.
 Downloaded cover art stays in `~/Library/Caches/` until macOS or you clear it.

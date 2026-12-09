@@ -78,6 +78,9 @@ final class MpvEngine {
     private var pictureWidth = 0
     private var pictureHeight = 0
     private var nudgeRestore: DispatchWorkItem?
+    /// Black bands baked into the video, cropped off: the picture's shape without them.
+    private var barsAspect: Double?
+    private var barsChecked = false
     /// The low-end EQ smart transitions swap the bass with: nil until the first file
     /// has loaded, then whether mpv accepted it.
     private(set) var hasBassFilter: Bool?
@@ -250,13 +253,45 @@ final class MpvEngine {
         }
     }
 
+    /// Some uploads are a wide picture inside a 4:3 frame with black bands above and
+    /// below. mpv looks at the first seconds; bands it finds are cropped off and the
+    /// stage takes the picture's real shape.
+    private func cropBars() {
+        barsChecked = true
+        command(["vf", "add", "@bars:cropdetect=limit=24/255:round=2:reset=0"])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, self.barsChecked, self.pictureWidth > 0, self.pictureHeight > 0 else { return }
+            let value = { (key: String) in self.getString("vf-metadata/bars/lavfi.cropdetect.\(key)").flatMap { Int($0) } }
+            let found = (value("w"), value("h"), value("x"), value("y"))
+            self.command(["vf", "remove", "@bars"])
+            guard let w = found.0, let h = found.1, let x = found.2, let y = found.3 else { return }
+            let keepW = Double(w) / Double(self.pictureWidth), keepH = Double(h) / Double(self.pictureHeight)
+            // Only clear bands: a thin dark edge is left alone, and an opening far smaller
+            // than the frame (a dark opening scene) isn't trusted.
+            guard min(keepW, keepH) < 0.95, keepW > 0.5, keepH > 0.5 else { return }
+            self.set("video-crop", "\(w)x\(h)+\(x)+\(y)")
+            self.barsAspect = Double(w) / Double(h)
+            self.onVideoAspect?(Double(w) / Double(h))
+        }
+    }
+
+    private func resetBars() {
+        if barsChecked { command(["vf", "remove", "@bars"]) }
+        set("video-crop", "")
+        barsAspect = nil
+        barsChecked = false
+    }
+
     /// mpv's moltenvk context only re-reads the layer size when the video
     /// reconfigures, so after a resize nudge the aspect override to force one
     /// (anicat's fix, simplified).
     private func nudgeVideoSize() {
         guard let mpv else { return }
         nudgeRestore?.cancel()
-        mpv_set_property_string(mpv, "video-aspect-override", "1.7787")
+        // A hair off the picture's own shape, so the nudge itself doesn't show (a fixed
+        // 16:9 briefly squeezed 4:3 and square videos). mpv applies it before any crop.
+        let aspect = pictureHeight > 0 ? Double(pictureWidth) / Double(pictureHeight) : 16.0 / 9
+        mpv_set_property_string(mpv, "video-aspect-override", String(format: "%.4f", aspect * 1.001))
         let paused = (getString("pause") == "yes")
         let restore = DispatchWorkItem { [weak self] in self?.set("video-aspect-override", "-2") }
         nudgeRestore = restore
@@ -285,7 +320,8 @@ final class MpvEngine {
                         guard let self else { return }
                         if name == "width" { self.pictureWidth = value } else { self.pictureHeight = value }
                         if self.pictureWidth > 0, self.pictureHeight > 0 {
-                            self.onVideoAspect?(Double(self.pictureWidth) / Double(self.pictureHeight))
+                            self.onVideoAspect?(self.barsAspect ?? Double(self.pictureWidth) / Double(self.pictureHeight))
+                            if !self.barsChecked { self.cropBars() }
                         }
                     }
                 } else if p.format == MPV_FORMAT_DOUBLE {
@@ -301,6 +337,7 @@ final class MpvEngine {
                 }
             case MPV_EVENT_FILE_LOADED:
                 DispatchQueue.main.async { [weak self] in
+                    self?.resetBars()
                     self?.installBassFilter()
                     self?.onFileLoaded?()
                 }

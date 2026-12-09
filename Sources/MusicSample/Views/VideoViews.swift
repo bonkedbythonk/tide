@@ -98,30 +98,38 @@ struct AmbientVideo: View {
     @Environment(Player.self) private var player
     @Environment(Router.self) private var router
     let song: Song
+    /// The width of the column it sits in.
+    var maxWidth: CGFloat = 520
 
     var body: some View {
         ZStack {
+            VideoSurface(role: .nowPlaying)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            if player.isLoading || player.videoLoading { ProgressView().controlSize(.large) }
+        }
+        .frame(width: size.width, height: size.height)
+        // Behind, not beside: the thumbnail is 16:9 and fills, so next to the video it
+        // widened a 4:3 one past its place (and again whenever it loaded late).
+        .background {
             if let url = song.artwork {
                 CachedImage(url: url, maxPixelSize: 200)
                     .scaleEffect(1.15)
                     .blur(radius: 50)
                     .opacity(0.7)
             }
-            VideoSurface(role: .nowPlaying)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            if player.isLoading || player.videoLoading { ProgressView().controlSize(.large) }
         }
-        .frame(width: size.width, height: size.height)
         .animation(.snappy, value: player.videoAspect)
     }
 
-    /// A wide video gets the 520 pt stage; a square or tall picture (often just the
-    /// cover of an album track) stays the size of the normal artwork.
+    /// A wide video gets the 520 pt stage; a square, 4:3 or tall picture (often just the
+    /// cover of an album track) stays the size of the normal artwork, 4:3 filling a square.
+    static let wide = 1.5
     private var size: CGSize {
         let aspect = player.videoAspect
-        if aspect < 1.2 { return CGSize(width: 340 * min(aspect, 1), height: 340 / max(aspect, 1)) }
+        let square = min(340, maxWidth), wide = min(520, maxWidth)
+        if aspect < Self.wide { return CGSize(width: square * min(aspect, 1), height: square) }
         let clamped = min(aspect, 2.4)
-        return CGSize(width: 520, height: 520 / clamped)
+        return CGSize(width: wide, height: wide / clamped)
     }
 }
 

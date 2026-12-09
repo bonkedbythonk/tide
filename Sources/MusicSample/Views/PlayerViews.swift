@@ -874,100 +874,107 @@ struct NowPlayingView: View {
                     .animation(.easeInOut(duration: 0.6), value: s.id)
                 }
 
-                HStack(alignment: .center, spacing: 48) {
-                    VStack(spacing: 18) {
-                        Group {
-                            if player.videoMode {
-                                AmbientVideo(song: s)
-                                    .onTapGesture(count: 2) { router.enterVideoFullscreen() }
-                                    .overlay(alignment: .bottomTrailing) {
-                                        Button { router.enterVideoFullscreen() } label: {
-                                            Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                                .padding(8)
-                                                .background(.ultraThinMaterial, in: Circle())
+                // Read from the page, not the row, so what's inside can't widen it: the cover
+                // column and the panel are sized to fit, and centered with equal margins.
+                GeometryReader { page in
+                    let width = page.size.width - 80
+                    let panelWidth = router.nowPlayingPanel ? min(440, max(320, width * 0.4)) : 0
+                    let column = max(220, min(player.videoMode && player.videoAspect >= AmbientVideo.wide ? 520 : 380,
+                                              width - panelWidth - (router.nowPlayingPanel ? 48 : 0)))
+                    HStack(alignment: .center, spacing: 48) {
+                        VStack(spacing: 18) {
+                            Group {
+                                if player.videoMode {
+                                    AmbientVideo(song: s, maxWidth: column)
+                                        .onTapGesture(count: 2) { router.enterVideoFullscreen() }
+                                        .overlay(alignment: .bottomTrailing) {
+                                            Button { router.enterVideoFullscreen() } label: {
+                                                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                                    .padding(8)
+                                                    .background(.ultraThinMaterial, in: Circle())
+                                            }
+                                            .buttonStyle(.plain)
+                                            .padding(10)
+                                            .help("Fullscreen (or double-click the video)")
                                         }
-                                        .buttonStyle(.plain)
-                                        .padding(10)
-                                        .help("Fullscreen (or double-click the video)")
-                                    }
-                            } else {
-                                Artwork(hue: s.hue, url: s.artwork, side: 340, radius: 14)
-                                    .shadow(color: .black.opacity(0.35), radius: 24, y: 10)
-                                    .scaleEffect(player.isPlaying || Motion.reduce ? 1 : 0.94)
-                                    .animation(.spring(duration: 0.5, bounce: 0.25), value: player.isPlaying)
-                                    .onHover { router.pointerOverPlayerSong = $0 }
-                            }
-                        }
-                        .id("\(s.id)-\(player.videoMode)")
-                        .contextMenu { SongMenu(songs: [s]) }
-                        .draggable(library.dragPayload([s])) { DragPreview(songs: [s]) }
-                        .background { if !player.videoMode { CoverLight().frame(width: 820, height: 820) } }
-                        .transition(Motion.reduce ? .opacity : .push(from: player.skipForward ? .trailing : .leading))
-                        .modifier(GrowFromBar())
-
-                        PillSwitch(options: [("Song", false), ("Video", true)],
-                                   selection: Binding(get: { player.videoMode }, set: { player.videoMode = $0 }))
-                        VStack(spacing: 4) {
-                            MarqueeText(text: s.title).font(.title.bold())
-                            HStack(spacing: 0) {
-                                ArtistLink(song: s)
-                                if !s.album.isEmpty {
-                                    Text(" — ")
-                                    AlbumLink(song: s)
+                                } else {
+                                    Artwork(hue: s.hue, url: s.artwork, side: min(340, column), radius: 14)
+                                        .shadow(color: .black.opacity(0.35), radius: 24, y: 10)
+                                        .scaleEffect(player.isPlaying || Motion.reduce ? 1 : 0.94)
+                                        .animation(.spring(duration: 0.5, bounce: 0.25), value: player.isPlaying)
+                                        .onHover { router.pointerOverPlayerSong = $0 }
                                 }
                             }
-                            .font(.title3).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                        .contextMenu { SongMenu(songs: [s]) }
-                        .draggable(library.dragPayload([s])) { DragPreview(songs: [s]) }
-                        .id(s.id)
-                        .transition(.opacity)
-                        HStack(spacing: 18) {
-                            LikeButton(songID: s.id)
-                            StandaloneAddButton(songIDs: [s.id])
-                            RadioButton(song: s)
-                        }
-                        .font(.title2)
-                    }
-                    .frame(width: player.videoMode && player.videoAspect >= 1.2 ? 520 : 380)
-                    .frame(maxHeight: .infinity)
-                    .animation(.snappy(duration: 0.35), value: s.id)
-                    .animation(.snappy(duration: 0.35), value: player.videoMode)
+                            .id("\(s.id)-\(player.videoMode)")
+                            .contextMenu { SongMenu(songs: [s]) }
+                            .draggable(library.dragPayload([s])) { DragPreview(songs: [s]) }
+                            .background { if !player.videoMode { CoverLight().frame(width: 820, height: 820) } }
+                            .transition(Motion.reduce ? .opacity : .push(from: player.skipForward ? .trailing : .leading))
+                            .modifier(GrowFromBar())
 
-                    if router.nowPlayingPanel {
-                    VStack(spacing: 8) {
-                        PillSwitch(options: [("Lyrics", PanelTab.lyrics), ("Up Next", PanelTab.queue), ("Comments", PanelTab.comments)],
-                                   selection: $router.panelTab)
-                        Group {
-                            switch router.panelTab {
-                            case .lyrics: LyricsView(fontSize: 28)
-                            case .queue: NowPlayingQueue()
-                            case .comments: CommentsView()
+                            PillSwitch(options: [("Song", false), ("Video", true)],
+                                       selection: Binding(get: { player.videoMode }, set: { player.videoMode = $0 }))
+                            VStack(spacing: 4) {
+                                MarqueeText(text: s.title).font(.title.bold())
+                                HStack(spacing: 0) {
+                                    ArtistLink(song: s)
+                                    if !s.album.isEmpty {
+                                        Text(" — ")
+                                        AlbumLink(song: s)
+                                    }
+                                }
+                                .font(.title3).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            .contextMenu { SongMenu(songs: [s]) }
+                            .draggable(library.dragPayload([s])) { DragPreview(songs: [s]) }
+                            .id(s.id)
+                            .transition(.opacity)
+                            HStack(spacing: 18) {
+                                LikeButton(songID: s.id)
+                                StandaloneAddButton(songIDs: [s.id])
+                                RadioButton(song: s)
+                            }
+                            .font(.title2)
+                        }
+                        .frame(width: column)
+                        .frame(maxHeight: .infinity)
+                        .animation(.snappy(duration: 0.35), value: s.id)
+                        .animation(.snappy(duration: 0.35), value: player.videoMode)
+
+                        if router.nowPlayingPanel {
+                        VStack(spacing: 8) {
+                            PillSwitch(options: [("Lyrics", PanelTab.lyrics), ("Up Next", PanelTab.queue), ("Comments", PanelTab.comments)],
+                                       selection: $router.panelTab)
+                            Group {
+                                switch router.panelTab {
+                                case .lyrics: LyricsView(fontSize: 28)
+                                case .queue: NowPlayingQueue()
+                                case .comments: CommentsView()
+                                }
+                            }
+                            .transition(.opacity.combined(with: .offset(y: 8)))
+                        }
+                        .padding(wallpaper.isActive ? 14 : 0)
+                        // Over a sharp wallpaper the queue and lyrics get a solid glass panel,
+                        // so the picture never wins over the text.
+                        .background {
+                            if wallpaper.isActive {
+                                PanelBackground()
+                                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                        .strokeBorder(.white.opacity(0.08)))
                             }
                         }
-                        .transition(.opacity.combined(with: .offset(y: 8)))
-                    }
-                    .padding(wallpaper.isActive ? 14 : 0)
-                    // Over a sharp wallpaper the queue and lyrics get a solid glass panel,
-                    // so the picture never wins over the text.
-                    .background {
-                        if wallpaper.isActive {
-                            PanelBackground()
-                                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                    .strokeBorder(.white.opacity(0.08)))
+                        .frame(width: panelWidth)
+                        .animation(.snappy(duration: 0.25), value: router.panelTab)
+                        .offset(y: appeared || Motion.reduce ? 0 : 30)
+                        .opacity(appeared ? 1 : 0)
+                        .transition(.opacity.combined(with: .move(edge: .trailing)))
                         }
                     }
-                    .frame(maxWidth: .infinity)
-                    .animation(.snappy(duration: 0.25), value: router.panelTab)
-                    .offset(y: appeared || Motion.reduce ? 0 : 30)
-                    .opacity(appeared ? 1 : 0)
-                    .transition(.opacity.combined(with: .move(edge: .trailing)))
-                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(40)
                 }
-                // Full width, so the cover sits in the middle once the panel is hidden.
-                .frame(maxWidth: .infinity)
-                .padding(40)
                 .environment(\.colorScheme, .dark)
             } else {
                 Color.clear.background(.background)

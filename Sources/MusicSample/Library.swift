@@ -129,8 +129,9 @@ import SwiftUI
             cached.songs.forEach(remember)
             pages[id] = cached
         }
-        // History changes as you listen, so it's fetched on every visit.
-        if freshPages.contains(id), id != Self.historyID { return pages[id] }
+        // History and Liked Songs change outside Tide (listening, liking on another device),
+        // so they're fetched on every visit.
+        if freshPages.contains(id), id != Self.historyID, id != Self.likedID { return pages[id] }
         guard !loadingPages.contains(id) else { return pages[id] }
         loadingPages.insert(id)
         defer { loadingPages.remove(id) }

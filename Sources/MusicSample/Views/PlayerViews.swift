@@ -1037,10 +1037,9 @@ struct NowPlayingQueue: View {
         let played = player.played.suffix(50)
         let firstPlayed = player.index - played.count
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 2) {
-              // One block for history and Now Playing: as the stack's first child it is
-              // always built, so the jump to "now" finds its target.
-              VStack(alignment: .leading, spacing: 2) {
+            // Not lazy: a lazy stack loses "now" when a jump changes how much history
+            // sits above it. Only the Up Next rows, below it, are lazy.
+            VStack(alignment: .leading, spacing: 2) {
                 if !played.isEmpty {
                     Text("Played").font(.headline).foregroundStyle(.secondary).padding(.horizontal, 8)
                     ForEach(Array(played.enumerated()), id: \.offset) { i, s in
@@ -1064,7 +1063,6 @@ struct NowPlayingQueue: View {
                         .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.12)))
                         .draggable(library.dragPayload([s])) { DragPreview(songs: [s]) }
                 }
-              }
                 HStack {
                     Text("Up Next").font(.headline).foregroundStyle(.secondary)
                     Spacer()
@@ -1075,7 +1073,8 @@ struct NowPlayingQueue: View {
                 if player.upNext.isEmpty {
                     Text("Nothing queued").foregroundStyle(.secondary).padding(8)
                 }
-                ForEach(QueueEntry.list(player.upNext)) { entry in
+                LazyVStack(alignment: .leading, spacing: 2) {
+                  ForEach(QueueEntry.list(player.upNext)) { entry in
                     let i = entry.index, s = entry.song
                     QueueRow(song: s, current: false)
                         .padding(8)
@@ -1084,6 +1083,7 @@ struct NowPlayingQueue: View {
                         .onTapGesture { player.jump(to: player.index + 1 + i) }
                         .draggable(library.dragPayload([s])) { DragPreview(songs: [s]) }
                         .contextMenu { SongMenu(songs: [s], upNextIndex: i) }
+                  }
                 }
             }
             .padding(.horizontal, 12)
@@ -1099,7 +1099,7 @@ struct NowPlayingQueue: View {
         .onChange(of: player.current?.id) { position.scrollTo(id: "now", anchor: .top) }
         .onScrollPhaseChange { _, phase in
             // Only when close: further up you're reading what played, and the list stays.
-            guard phase == .idle, nowOffset > 1, nowOffset < 140 else { return }
+            guard phase == .idle, nowOffset > 1, nowOffset < 220 else { return }
             withAnimation(.spring(duration: 0.35, bounce: 0.15)) { position.scrollTo(id: "now", anchor: .top) }
         }
     }

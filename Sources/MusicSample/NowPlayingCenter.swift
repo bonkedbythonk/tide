@@ -1,5 +1,6 @@
 import AppKit
 import MediaPlayer
+import os
 
 /// Media keys, AirPods controls and the Now Playing widget in Control Center.
 /// Also broadcasts the current song over distributed notifications (title,
@@ -90,23 +91,33 @@ final class NowPlayingCenter {
         }
 
         let commands = MPRemoteCommandCenter.shared()
+        // [DEBUG-mk] Tells a key that never reached Tide from one that did nothing.
+        let log = Logger(subsystem: "local.music-sample", category: "mediakeys")
+        func received(_ name: String) {
+            log.notice("[DEBUG-mk] \(name, privacy: .public), playing \(player.isPlaying), at \(player.position)")
+        }
         commands.togglePlayPauseCommand.addTarget { [weak player] _ in
+            received("togglePlayPause")
             player?.toggle()
             return .success
         }
         commands.playCommand.addTarget { [weak player] _ in
+            received("play")
             if player?.isPlaying == false { player?.toggle() }
             return .success
         }
         commands.pauseCommand.addTarget { [weak player] _ in
+            received("pause")
             if player?.isPlaying == true { player?.toggle() }
             return .success
         }
         commands.nextTrackCommand.addTarget { [weak player] _ in
+            received("nextTrack")
             player?.next()
             return .success
         }
         commands.previousTrackCommand.addTarget { [weak player] _ in
+            received("previousTrack")
             player?.previous()
             return .success
         }

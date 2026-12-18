@@ -68,6 +68,11 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         }
     }
     @ObservationIgnored private var unshuffledUpNext: [Song]?
+    /// Songs added with Play Next, which smooth ordering leaves at the front.
+    @ObservationIgnored private var askedNext: Set<String> = []
+    /// Up Next was dragged into an order by hand: left alone until something new plays.
+    @ObservationIgnored private var handOrdered = false
+    @ObservationIgnored private var reordering: Task<Void, Never>?
     @ObservationIgnored private var settingShuffle = false
     var isMuted = false { didSet { engines.forEach { $0.set("mute", isMuted ? "yes" : "no") } } }
     var repeatMode = RepeatMode(rawValue: Prefs.string("repeat") ?? "") ?? .off {
@@ -80,6 +85,7 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         didSet {
             Prefs.set(smartTransitions, "smartTransitions")
             replan()
+            reorderUpNext()
         }
     }
     /// At the end of the queue, keep going with YouTube Music's radio for the last song.
@@ -208,6 +214,7 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         let from: Song
         let began: Date
         let seconds: TimeInterval
+        let summary: String
         /// Rises and falls over the mix, for glows that fade in and out on their own.
         func swell(at date: Date) -> Double {
             sin(.pi * min(1, max(0, date.timeIntervalSince(began) / seconds)))
@@ -220,6 +227,13 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         guard mix == nil, smartTransitions, sleepTimer != .endOfSong, !videoMode, let t = transition, t.key == transitionKey,
               t.plan.fade >= Self.minimumMix else { return nil }
         return t.plan.outAt
+    }
+    /// One line about the mix that's coming or under way, for the player bar.
+    var mixInfo: String? {
+        if let mix { return "Mixing · \(mix.summary)" }
+        guard let at = upcomingMix, let plan = transition?.plan, at > position else { return nil }
+        let left = Int((at - position).rounded(.up))
+        return "Mix in \(left / 60):\(String(format: "%02d", left % 60)) · \(plan.summary)"
     }
     /// The engine still playing the end of the previous song during a crossfade.
     @ObservationIgnored private var outgoing: MpvEngine?
@@ -239,7 +253,7 @@ enum SleepTimer: String, CaseIterable, Identifiable {
     @ObservationIgnored private var mixTimers: [Timer] = []
     /// How long a paused engine takes to be heard after unpausing (s), learned from
     /// each mix and taken off the start time so the beats land together.
-    @ObservationIgnored private var startLead = Prefs.double("mixStartLead", 0.05)
+    @ObservationIgnored private(set) var startLead = Prefs.double("mixStartLead", 0.05)
     /// A song restored from last time; nothing is loaded in mpv until Play.
     @ObservationIgnored private var needsLoad = false
     @ObservationIgnored private var radioSeed: String?
@@ -307,14 +321,10 @@ enum SleepTimer: String, CaseIterable, Identifiable {
             guard let self else { return }
             if let p = self.prepared, p.engine === e {
                 self.prepared?.ready = true
-                // It comes in thin (no lows, soft highs) and opens up during the mix when beat-matched.
-                if self.transition?.plan.matched == true {
-                    e.setBass(self.transition?.plan.swapsBass == false ? 0 : -24)
-                    e.setHighs(-12)
-                } else {
-                    e.setBass(0)
-                    e.setHighs(0)
-                }
+                let plan = self.transition?.plan
+                e.setBass(plan?.onBeat == true && plan?.swapsBass == true ? -24 : 0)
+                e.setFilter(plan?.style == .overlap ? 1 : 0)
+                e.setHighs(0)
                 return
             }
             guard e === self.engine else { return }
@@ -477,8 +487,7 @@ enum SleepTimer: String, CaseIterable, Identifiable {
     /// Uses Spotify/Apple Music DJ curve for beat-matched mixes (retaining power under the intro,
     /// then fading sharply after the drop) or equal-power for natural fades.
     /// `hold`: the share of the fade the outgoing song stays at full volume first.
-    /// `gentle`: a plain cosine after the hold, slower to drop away than the eased one.
-    private func fadeOutOutgoing(over seconds: TimeInterval, matched: Bool = false, hold: Double = 0, gentle: Bool = false) {
+    private func fadeOutOutgoing(over seconds: TimeInterval, hold: Double = 0) {
         guard let old = outgoing else { return }
         if seconds <= 0.05 {
             _ = old.trySet("ao-volume", "0.0")
@@ -492,7 +501,7 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] timer in
             let progress = min(1, Date().timeIntervalSince(began) / seconds)
             let q = min(1, max(0, (progress - hold) / max(0.05, 1 - hold)))
-            let curve = cos((gentle ? q : smoothstep(q)) * .pi / 2)
+            let curve = cos(smoothstep(q) * .pi / 2)
             _ = old.trySet("ao-volume", String(format: "%.1f", from * curve * 100))
             if progress >= 1 {
                 timer.invalidate()
@@ -597,7 +606,8 @@ enum SleepTimer: String, CaseIterable, Identifiable {
     }
 
     /// The planned beat: the pre-loaded song starts, both fade on equal-power curves,
-    /// and in a beat-matched mix the bass swaps halfway.
+    /// and in a beat-matched mix the bass swaps halfway, or when the new song's bass
+    /// comes in if that's later.
     private func startPrepared() {
         preparedStart = nil
         guard let p = prepared, p.ready, p.key == transitionKey, let plan = transition?.plan,
@@ -618,7 +628,7 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         // In real seconds: the outgoing song runs at its bent tempo during the mix.
         let seconds = plan.matched ? plan.fade * plan.speed : plan.fade
         fadeSeconds = seconds
-        if let from, seconds >= Self.minimumMix { mix = Mix(from: from, began: Date(), seconds: seconds) }
+        if let from, seconds >= Self.minimumMix { mix = Mix(from: from, began: Date(), seconds: seconds, summary: plan.summary) }
         crossfading = false
         skipForward = true
         index = index + 1 < queue.count ? index + 1 : 0
@@ -639,73 +649,60 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         warmNeighbourCovers()
         publishNowPlaying()
         Task { @MainActor [weak self] in await self?.afterTrackStarted(video: false, height: self?.videoQuality ?? 1080) }
-        // When the basses swap in a beat-matched mix, the outgoing song keeps full volume until the swap.
         let ownTime = plan.matched ? plan.speed : 1
-        // Beat-matched only: in a blend the tempos clash, so neither song is held loud.
-        let hold = plan.matched && plan.swapsBass && seconds > 0.05
-            ? min(0.8, (plan.swapDelay.map { $0 * ownTime } ?? seconds / 2) / seconds) : 0
-        // Long mixes are heard as long: the new song rises early enough to be noticed
-        // under the old one, and the old one trails off slowly after the swap.
-        let long = hold > 0 && seconds >= 12 && plan.layered
-        if seconds <= 0.05 {
+        let swapTime = plan.matched ? (plan.swapDelay.map { $0 * plan.speed } ?? seconds / 2) : (plan.swapDelay ?? seconds / 2)
+        let style = plan.style
+        let totalOut = seconds + plan.ringOut * ownTime
+        switch style {
+        case .cut:
             fadeLevel = 1.0
             applyVolume()
-            fadeOutOutgoing(over: 0, matched: false)
-        } else {
-            // In a long mix the new song's intro is at full volume by the swap (its bass
-            // still held back), the way a DJ brings an intro up under the outgoing track.
-            fade(to: 1, over: long ? seconds * max(hold, 0.3) : seconds, always: true, equalPower: true,
-                 matched: plan.matched, early: long)
-            // The outgoing song fades a little longer than the next one rises: its last
-            // chords ring out underneath.
-            fadeOutOutgoing(over: seconds + plan.ringOut * ownTime, matched: plan.matched, hold: hold, gentle: long)
+            fadeOutOutgoing(over: 0)
+        case .overlap:
+            // Both at full volume the whole mix (the filter and bass swap keep their sum
+            // down); the old song is cut at the end.
+            fadeLevel = 1
+            applyVolume()
+            fadeOutOutgoing(over: seconds, hold: max(0, 1 - TransitionPlan.overlapCut / seconds))
+        case .smoothCrossfade:
+            fade(to: 1, over: seconds, always: true, equalPower: true)
+            fadeOutOutgoing(over: totalOut)
         }
-        // EQ automation, styled after Apple Music / Spotify Automix:
+        // EQ & Filter automation matching Spotify Auto:
         let incoming = p.engine
-        if plan.matched {
-            // The swap is planned in the outgoing song's own time; it runs at 1 / speed.
-            let swapTime = plan.swapDelay.map { $0 * plan.speed } ?? (seconds / 2)
-            // Incoming sizzle opens smoothly over the intro before the drop
-            ramp(after: 0, over: swapTime) { incoming.setHighs(-8 * (1 - $0)) }
-            // The bass swap lands right on the downbeat drop over 1 beat
-            let swapDuration = min(0.8, max(0.25, plan.beat * plan.speed))
+        if plan.onBeat {
+            let swapDuration = plan.matched
+                ? min(0.8, max(0.25, plan.beat * plan.speed))
+                : max(0.5, min(1.5, plan.beat * 2))
+            incoming.setBass(plan.swapsBass ? -24 : 0)
+            incoming.setFilter(style == .overlap ? 1 : 0)
+            incoming.setHighs(0)
+            old.setBass(0)
+            old.setFilter(0)
+            old.setHighs(0)
             if plan.swapsBass {
                 ramp(after: max(0, swapTime - swapDuration * 0.2), over: swapDuration) {
-                    incoming.setBass(-24 * (1 - $0))
-                    old.setBass(-24 * $0)
+                    let s = smoothstep($0)
+                    incoming.setBass(-24 * (1 - s))
+                    old.setBass(-24 * s)
                 }
             }
-            // Outgoing sizzle filters down gently after the drop (preserving vocal presence)
-            let remaining = max(0.5, seconds - swapTime)
-            ramp(after: swapTime, over: remaining) { old.setHighs((long ? -6 : -10) * $0) }
-            // The new song's own tempo comes back slowly once it plays alone.
-            if plan.incomingSpeed != 1 {
+            if style == .overlap {
+                ramp(after: 0, over: max(0.5, swapTime)) { incoming.setFilter(1 - $0) }
+            }
+            // After the swap the old song is filtered out, harder when the tempos clash.
+            let closed = plan.matched ? 1 : TransitionPlan.blendFilter
+            ramp(after: swapTime, over: max(0.5, seconds - swapTime)) { old.setFilter(closed * $0) }
+            if plan.matched, plan.incomingSpeed != 1 {
                 let bent = plan.incomingSpeed
                 ramp(after: seconds, over: 8) { incoming.set("speed", String(format: "%.4f", bent + (1 - bent) * $0)) }
             }
-        } else if plan.onBeat {
-            // Tempos too far apart to match: the new song comes in thin (no bass, soft
-            // highs) under the old one, the bass swaps over two beats halfway, and the
-            // old song's highs roll away in the second half, so the two kicks never clash.
-            let swapTime = plan.swapDelay ?? seconds / 2
-            let swapDuration = max(0.5, min(1.5, plan.beat * 2))
-            incoming.setBass(plan.swapsBass ? -24 : 0)
-            incoming.setHighs(-8)
-            old.setBass(0)
-            old.setHighs(0)
-            ramp(after: 0, over: swapTime) { incoming.setHighs(-8 * (1 - $0)) }
-            if plan.swapsBass {
-                ramp(after: max(0, swapTime - swapDuration / 2), over: swapDuration) {
-                    incoming.setBass(-24 * (1 - $0))
-                    old.setBass(-24 * $0)
-                }
-            }
-            ramp(after: swapTime, over: max(0.5, seconds - swapTime)) { old.setHighs((long ? -6 : -12) * $0) }
         } else {
-            // Rubato / Piano / Acoustic: Transparent natural sound at 0 dB
             old.setBass(0)
+            old.setFilter(0)
             old.setHighs(0)
             incoming.setBass(0)
+            incoming.setFilter(0)
             incoming.setHighs(0)
         }
         // How far apart the two songs' beats really landed (both started on a beat).
@@ -947,6 +944,54 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         // behind songs you hovered; the third goes in the background line.
         await resolver.prepare(upNext.prefix(2).map(\.id), video: video, maxHeight: height)
         await resolver.prefetch(upNext.dropFirst(2).prefix(1).map(\.id), video: video, maxHeight: height)
+        reorderUpNext()
+    }
+
+    /// A song's tempo, listening to it if it hasn't been heard before.
+    func tempo(of song: Song) async -> Double? { await Self.tempo(of: song, resolver: resolver) }
+
+    private static func tempo(of song: Song, resolver: StreamResolver) async -> Double? {
+        await TransitionStore.tempo(of: song.id) { id in
+            guard let streams = try? await resolver.resolve(id, video: false) else { return nil }
+            return (streams.audio, streams.availableAt)
+        }
+    }
+
+    /// How `a` would mix into `b`, listening to them if needed.
+    func transitionDetail(from a: Song, to b: Song) async -> TransitionStore.Detail? {
+        // The tail heard here is cached for the real mix too, so it must be the true end.
+        let length = a.id == current?.id ? self.length : a.duration
+        guard length > 30 else { return nil }
+        return await TransitionStore.detail(from: a, length: length, to: b, fallbackFade: 5) { [resolver] id in
+            guard let streams = try? await resolver.resolve(id, video: false) else { return nil }
+            return (streams.audio, streams.availableAt)
+        }
+    }
+
+    /// With smart transitions on, puts the next songs in an order whose tempos flow.
+    /// Only the queue changes, never a saved playlist. A dozen at a time: each song
+    /// not heard before has to be listened to first.
+    private func reorderUpNext() {
+        reordering?.cancel()
+        guard smartTransitions, !handOrdered, !videoMode, repeatMode != .one, let playing = current else { return }
+        let songs = Array(upNext.drop { askedNext.contains($0.id) }.prefix(12))
+        guard songs.count > 1 else { return }
+        reordering = Task { @MainActor [weak self, resolver] in
+            var tempos: [Double?] = []
+            for song in [playing] + songs {
+                let bpm = await Self.tempo(of: song, resolver: resolver)
+                if Task.isCancelled { return }
+                tempos.append(bpm)
+            }
+            // Not once the next song is loading or mixing in, or if the queue moved on.
+            guard let self, self.smartTransitions, !self.handOrdered, self.current?.id == playing.id,
+                  self.prepared == nil, self.outgoing == nil,
+                  let start = self.queue.indices.dropFirst(self.index + 1).first(where: { !self.askedNext.contains(self.queue[$0].id) }),
+                  self.queue.dropFirst(start).prefix(songs.count).map(\.id) == songs.map(\.id) else { return }
+            let order = smoothOrder(from: tempos[0], tempos: Array(tempos.dropFirst()))
+            guard order != Array(songs.indices) else { return }
+            self.queue.replaceSubrange(start..<(start + songs.count), with: order.map { songs[$0] })
+        }
     }
 
     private func load(at start: TimeInterval = 0, autoplay: Bool = true, followLive: Bool = false) {
@@ -1011,7 +1056,7 @@ enum SleepTimer: String, CaseIterable, Identifiable {
                 let begin = followLive ? self.livePosition + 0.2 : start
                 self.position = begin
                 if !followLive { self.engine.resetTransition() }
-                self.engine.load(audio: streams.audio, video: streams.video, start: begin, paused: !autoplay,
+                self.engine.load(audio: streams.audio, video: streams.video, start: begin, paused: !self.isPlaying,
                                  gainDb: self.matchLoudness ? streams.gainDb : 0)
                 self.isLoading = false
                 await self.afterTrackStarted(video: video, height: height)
@@ -1067,6 +1112,8 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         var first = list.firstIndex(of: song) ?? 0
         endMood()
         unshuffledUpNext = nil
+        askedNext = []
+        handOrdered = false
         if shuffle {
             let rest = list.enumerated().filter { $0.offset != first }.map(\.element)
             unshuffledUpNext = rest
@@ -1189,10 +1236,9 @@ enum SleepTimer: String, CaseIterable, Identifiable {
     }
 
     /// Ramps the volume between silent (0) and the slider's level (1), then runs `done`.
-    /// `always`: fade even with smooth transitions off (a crossfade). `early`: a long
-    /// mix's new song, on the plain equal-power curve so it's heard coming in.
+    /// `always`: fade even with smooth transitions off (a crossfade).
     private func fade(to target: Double, over seconds: Double, always: Bool = false, equalPower: Bool = false,
-                      matched: Bool = false, early: Bool = false, then done: (() -> Void)? = nil) {
+                      matched: Bool = false, then done: (() -> Void)? = nil) {
         fadeTimer?.invalidate()
         guard smoothTransitions || always, seconds > 0 else {
             fadeLevel = target
@@ -1206,9 +1252,7 @@ enum SleepTimer: String, CaseIterable, Identifiable {
             guard let self else { return timer.invalidate() }
             let progress = min(1, Date().timeIntervalSince(began) / seconds)
             let shaped: Double
-            if early {
-                shaped = sin(progress * .pi / 2)
-            } else if matched || equalPower {
+            if matched || equalPower {
                 // Eased at both ends: plain sin rises steeply at the start, and the
                 // new song jumps in.
                 shaped = sin(smoothstep(progress) * .pi / 2)
@@ -1247,6 +1291,7 @@ enum SleepTimer: String, CaseIterable, Identifiable {
 
     func playNext(_ songs: [Song]) {
         guard current != nil else { return playAll(songs) }
+        askedNext.formUnion(songs.map(\.id))
         queue.insert(contentsOf: songs, at: index + 1)
     }
 
@@ -1258,6 +1303,7 @@ enum SleepTimer: String, CaseIterable, Identifiable {
     func moveUpNext(from source: IndexSet, to destination: Int) {
         var up = upNext
         up.move(fromOffsets: source, toOffset: destination)
+        handOrdered = true
         queue = Array(queue[...index]) + up
     }
 
@@ -1374,6 +1420,8 @@ struct TextPrompt {
     var showNowPlaying = false
     var panelVisible = false
     var panelTab = PanelTab.queue
+    /// The pair whose transition the side panel is showing, instead of its tabs.
+    var transition: (from: Song, to: Song)?
     /// Lyrics / Up Next beside the cover in Now Playing; off leaves the cover alone.
     var nowPlayingPanel = Prefs.bool("nowPlayingPanel", true) {
         didSet { Prefs.set(nowPlayingPanel, "nowPlayingPanel") }
@@ -1452,6 +1500,7 @@ struct TextPrompt {
     }
 
     func togglePanel(_ tab: PanelTab) {
+        transition = nil
         if panelVisible && panelTab == tab {
             panelVisible = false
         } else {
@@ -1557,11 +1606,33 @@ enum ClickToPlay {
 /// in a text field. Up/down stay with a focused list or table.
 enum KeyboardShortcuts {
     private static var monitor: Any?
+    private static var clickMonitor: Any?
 
     static func install(player: Player, router: Router) {
         guard monitor == nil else { return }
+        releaseTextFocusOnClick(router: router)
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             handle(event, player: player, router: router) ? nil : event
+        }
+    }
+
+    /// A click outside a text field ends typing. SwiftUI leaves the field focused,
+    /// and space then goes into it instead of playing or pausing.
+    private static func releaseTextFocusOnClick(router: Router) {
+        var focused: NSResponder?
+        clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { event in
+            guard let window = event.window, window.sheetParent == nil, !router.showPalette else { return event }
+            if event.type == .leftMouseDown {
+                focused = window.firstResponder
+            } else if let text = focused as? NSTextView,
+                      !text.visibleRect.contains(text.convert(event.locationInWindow, from: nil)) {
+                // After the click has done its work: a search suggestion goes away with
+                // the focus, and a button may have focused another field.
+                DispatchQueue.main.async {
+                    if window.firstResponder === text { window.makeFirstResponder(nil) }
+                }
+            }
+            return event
         }
     }
 

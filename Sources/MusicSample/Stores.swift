@@ -386,7 +386,9 @@ enum SleepTimer: String, CaseIterable, Identifiable {
             self.trackEnded()
         }
         e.onError = { [weak self, unowned e] message in
-            guard let self, e === self.engine else { return }
+            guard let self else { return }
+            if e !== self.engine { TransitionStore.log.error("next song failed to load: \(message, privacy: .public)") }
+            guard e === self.engine else { return }
             self.lastError = "Playback failed: \(message)"
             self.isPlaying = false
         }
@@ -613,6 +615,7 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         guard let p = prepared, p.ready, p.key == transitionKey, let plan = transition?.plan,
               isPlaying, outgoing == nil, !videoMode,
               let slot = engines.firstIndex(where: { $0 === p.engine }), let song = nextSong else {
+            TransitionStore.log.error("planned mix not started: prepared \(self.prepared != nil), ready \(self.prepared?.ready ?? false)")
             return cancelPrepared()
         }
         prepared = nil
@@ -659,11 +662,12 @@ enum SleepTimer: String, CaseIterable, Identifiable {
             applyVolume()
             fadeOutOutgoing(over: 0)
         case .overlap:
-            // Both at full volume the whole mix (the filter and bass swap keep their sum
-            // down); the old song is cut at the end.
-            fadeLevel = 1
+            // The new song eases in over the first quarter, both at full volume to the
+            // middle of the mix, then the old song fades out.
+            fadeLevel = 0
             applyVolume()
-            fadeOutOutgoing(over: seconds, hold: max(0, 1 - TransitionPlan.overlapCut / seconds))
+            fade(to: 1, over: seconds * TransitionPlan.overlapFadeIn, always: true, equalPower: true)
+            fadeOutOutgoing(over: seconds, hold: TransitionPlan.overlapFadeStart)
         case .smoothCrossfade:
             fade(to: 1, over: seconds, always: true, equalPower: true)
             fadeOutOutgoing(over: totalOut)
@@ -695,7 +699,7 @@ enum SleepTimer: String, CaseIterable, Identifiable {
             ramp(after: swapTime, over: max(0.5, seconds - swapTime)) { old.setFilter(closed * $0) }
             if plan.matched, plan.incomingSpeed != 1 {
                 let bent = plan.incomingSpeed
-                ramp(after: seconds, over: 8) { incoming.set("speed", String(format: "%.4f", bent + (1 - bent) * $0)) }
+                ramp(after: seconds, over: 8, step: 0.5) { incoming.set("speed", String(format: "%.4f", bent + (1 - bent) * $0)) }
             }
         } else {
             old.setBass(0)
@@ -720,10 +724,11 @@ enum SleepTimer: String, CaseIterable, Identifiable {
 
     /// Runs `apply` from 0 to 1 over `seconds`, starting after `delay`. Part of the
     /// mix, so cutting the mix short stops it.
-    private func ramp(after delay: TimeInterval, over seconds: TimeInterval, apply: @escaping (Double) -> Void) {
+    private func ramp(after delay: TimeInterval, over seconds: TimeInterval, step: TimeInterval = 1.0 / 20,
+                      apply: @escaping (Double) -> Void) {
         let start = Timer(timeInterval: max(0.001, delay), repeats: false) { [weak self] _ in
             let began = Date()
-            let timer = Timer(timeInterval: 1.0 / 20, repeats: true) { timer in
+            let timer = Timer(timeInterval: step, repeats: true) { timer in
                 let p = min(1, Date().timeIntervalSince(began) / max(0.05, seconds))
                 apply(p)
                 if p >= 1 { timer.invalidate() }
@@ -739,7 +744,7 @@ enum SleepTimer: String, CaseIterable, Identifiable {
     private func rampSpeed(of e: MpvEngine, to target: Double, over seconds: Double) {
         let from = e.double("speed") ?? 1
         let began = Date()
-        let timer = Timer(timeInterval: 0.1, repeats: true) { timer in
+        let timer = Timer(timeInterval: 0.5, repeats: true) { timer in
             let p = min(1, Date().timeIntervalSince(began) / seconds)
             e.set("speed", String(format: "%.4f", from + (target - from) * p))
             if p >= 1 { timer.invalidate() }

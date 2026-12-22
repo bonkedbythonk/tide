@@ -84,16 +84,24 @@ final class MpvEngine {
     /// The low-end EQ smart transitions swap the bass with: nil until the first file
     /// has loaded, then whether mpv accepted it.
     private(set) var hasBassFilter: Bool?
-    /// Bands that act as shelves (the build's ffmpeg has no shelf or pass filters):
-    /// three for the bass (about 30-220 Hz), three for the highs (about 2-16 kHz). They
-    /// sit at 0 dB until a transition moves them.
+    /// Bands that act as shelves (the build's ffmpeg has no shelf or pass filters, so no
+    /// lowpass either): three for the bass (about 30-220 Hz), three for the highs (about
+    /// 2-16 kHz). They sit at 0 dB until a transition moves them. Between them, one band
+    /// per octave from 500 Hz to 14 kHz that `setFilter` cuts together, a low-pass sweeping down.
+    private static let passHz = [500.0, 1000, 2000, 4000, 8000, 14000]
     private static let bassFilter = "@bass:lavfi=[equalizer=f=50:t=o:w=2:g=0,equalizer=f=100:t=o:w=1.8:g=0,equalizer=f=180:t=o:w=1.5:g=0],"
+        + passHz.enumerated().map { "@lp\($0.offset):lavfi=[equalizer=f=\(Int($0.element)):t=o:w=1.2:g=0]," }.joined()
         + "@highs:lavfi=[equalizer=f=7000:t=o:w=1.5:g=0,equalizer=f=11000:t=o:w=1.5:g=0,equalizer=f=15000:t=o:w=1.5:g=0]"
+
+    /// Before the level reading: catches the peaks two songs summed can reach, and
+    /// loudness-matched or EQ-boosted ones, which would clip. Does nothing under 0.95.
+    private static let limiterFilter = "@limit:lavfi=[alimiter=limit=0.95:attack=5:release=80:level=0]"
 
     /// Last in the chain: EBU R128 loudness measured on what plays, passed through
     /// unchanged. Its momentary reading is read back from the filter's metadata.
     private static let levelFilter = "@lvl:lavfi=[ebur128=metadata=1]"
     private var hasLevelFilter = true
+    private var hasLimiter = false
 
     /// Momentary loudness in LUFS (about -70 quiet, -10 loud), nil without the filter.
     func loudness() -> Double? {
@@ -172,7 +180,8 @@ final class MpvEngine {
     /// there would leave every song silent; here mpv just refuses it.
     func installBassFilter() {
         guard hasBassFilter == nil else { return }
-        hasBassFilter = trySet("af", Self.bassFilter + "," + Self.levelFilter)
+        hasLimiter = trySet("af", Self.bassFilter + "," + Self.limiterFilter + "," + Self.levelFilter)
+        hasBassFilter = hasLimiter ? true : trySet("af", Self.bassFilter + "," + Self.levelFilter)
         if hasBassFilter != true {
             // A build without ebur128 still gets the EQ, just no levels.
             hasLevelFilter = false
@@ -188,7 +197,8 @@ final class MpvEngine {
     }
 
     private func applyPreset() {
-        let chain = preset.isEmpty ? Self.bassFilter : Self.bassFilter + ",@eq:lavfi=[\(preset)]"
+        let chain = (preset.isEmpty ? Self.bassFilter : Self.bassFilter + ",@eq:lavfi=[\(preset)]")
+            + (hasLimiter ? "," + Self.limiterFilter : "")
         let levels = hasLevelFilter ? "," + Self.levelFilter : ""
         if !trySet("af", chain + levels) { _ = trySet("af", Self.bassFilter + levels) }
     }
@@ -199,16 +209,34 @@ final class MpvEngine {
         command(["af-command", "bass", "g", String(format: "%.1f", db), "equalizer"])
     }
 
+    /// What each pass band is cut by now, in dB, so a sweep only sends what moved.
+    private var passCuts = [Double](repeating: 0, count: MpvEngine.passHz.count)
+
+    /// The low-pass filter, 0 open to 1 closed: a band an octave or more over the
+    /// cutoff is cut by 36 dB, one at the cutoff by half, one an octave under not at all.
+    func setFilter(_ amount: Double) {
+        guard hasBassFilter == true else { return }
+        let cutoff = TransitionPlan.cutoff(amount)
+        for (i, hz) in Self.passHz.enumerated() {
+            let t = min(1, max(-1, log2(hz / cutoff)))
+            let cut = (-36 * (t + 1)).rounded() / 2
+            guard cut != passCuts[i] else { continue }
+            passCuts[i] = cut
+            command(["af-command", "lp\(i)", "g", String(format: "%.1f", cut), "equalizer"])
+        }
+    }
+
     /// High end in dB, for a transition's filter sweep: 0 as mastered, -18 muffled.
     func setHighs(_ db: Double) {
         guard hasBassFilter == true else { return }
         command(["af-command", "highs", "g", String(format: "%.1f", db), "equalizer"])
     }
 
-    /// What a transition changed back to normal: speed, bass and highs.
+    /// What a transition changed back to normal: speed, bass, filter and highs.
     func resetTransition() {
         set("speed", "1")
         setBass(0)
+        setFilter(0)
         setHighs(0)
     }
 

@@ -7,8 +7,8 @@ import SoundAnalysis
 // listened to (beats and loudness) and the crossfade is planned from that: quiet
 // tails and intros are skipped, the fade lasts a number of beats, and both songs
 // meet on a beat. When both beats are steady over the overlap and the tempos are
-// within 4%, the plan is a beat-matched mix: both songs play at one tempo for up to
-// 64 beats, downbeat on downbeat, and the bass swaps halfway. Classic beat tracking (onset envelope, autocorrelation tempo,
+// within 10%, the plan is a beat-matched mix: both songs play at one tempo for 2 to
+// 16 bars, downbeat on downbeat, and the bass swaps halfway. Classic beat tracking (onset envelope, autocorrelation tempo,
 // dynamic-programming beats); a trained model can replace `BeatTracker` later.
 // Nothing here depends on the rest of the app, so it can be tested on its own.
 
@@ -229,6 +229,28 @@ func tempoMatch(bpmA: Double, bpmB: Double, maxDiff: Double = 0.02) -> (speed: D
     return (speed: bestSpeed, diff: bestDiff)
 }
 
+/// The order to play songs in so neighbouring tempos are close, starting from the
+/// playing song's tempo: always the nearest one left. Songs with no usable tempo
+/// (nil) go last, in the order they were.
+func smoothOrder(from bpm: Double?, tempos: [Double?]) -> [Int] {
+    var left = tempos.indices.filter { tempos[$0] != nil }
+    var order: [Int] = []
+    var last = bpm
+    while !left.isEmpty {
+        // Distance in octaves, half and double time counting as the same beat.
+        func gap(_ i: Int) -> Double {
+            guard let last, let next = tempos[i] else { return 0 }
+            let d = abs(log2(next / last))
+            return abs(d - d.rounded())
+        }
+        let pick = left.indices.min { gap(left[$0]) < gap(left[$1]) }!
+        let i = left.remove(at: pick)
+        order.append(i)
+        last = tempos[i]
+    }
+    return order + tempos.indices.filter { tempos[$0] == nil }
+}
+
 /// Where the next song comes in, in both songs' own time.
 /// What kind of track a song is, as far as mixing goes.
 enum SongKind: String, Codable, Sendable {
@@ -277,6 +299,94 @@ struct TransitionPlan: Codable {
     /// gets a shorter mix with the new song kept down until the swap: two full
     /// arrangements layered for long crowd each other even on the beat.
     var layered = false
+    /// Both songs' tempos, for showing what the mix will do.
+    var fromBPM: Double?
+    var toBPM: Double?
+
+    enum Style: Equatable {
+        case overlap
+        case smoothCrossfade
+        case cut
+    }
+
+    var style: Style {
+        if fade <= 0.05 { return .cut }
+        return matched ? .overlap : .smoothCrossfade
+    }
+
+    /// An Overlap keeps both songs at full volume to the middle of the mix (the bass
+    /// swap), then fades the outgoing one out over the rest: a hard cut at the end was
+    /// heard as the song suddenly dropping.
+    static let overlapFadeStart = 0.5
+    /// The incoming song eases up over this share of the mix, not at full volume at once.
+    static let overlapFadeIn = 0.25
+
+    /// The low-pass filter's cutoff (Hz) when fully closed, the far end of the sweep: the
+    /// incoming song opens from it, the outgoing one ends in it. Open is out of hearing.
+    static let filterClosedHz = 1200.0
+    static let filterOpenHz = 40000.0
+    /// How closed a blend between tempos that clash sweeps (1 is fully).
+    static let blendFilter = 0.6
+
+    /// The cutoff for a filter amount, 0 open to 1 closed, moving evenly in pitch.
+    static func cutoff(_ amount: Double) -> Double {
+        filterOpenHz * pow(filterClosedHz / filterOpenHz, min(1, max(0, amount)))
+    }
+
+    /// Where one song's controls sit at a moment of the mix.
+    struct Mix: Equatable {
+        /// 0...1 of the listener's volume.
+        var volume: Double
+        /// 1 is the low end as mastered, 0 cut.
+        var bass: Double
+        /// The low-pass filter: 0 open, 1 closed (see `cutoff`).
+        var filter: Double
+    }
+
+    /// The controls `t` seconds into the mix (the outgoing song's own time), for the
+    /// preview and the drawing. Mirrors what `Player.startPrepared` ramps.
+    func mix(at t: Double, outgoing: Bool) -> Mix {
+        var m = Mix(volume: 1, bass: 1, filter: 0)
+        guard style != .cut else { return Mix(volume: (outgoing ? t < fade : t >= 0) ? 1 : 0, bass: 1, filter: 0) }
+        func unit(_ x: Double) -> Double { min(1, max(0, x)) }
+        let swap = swapDelay ?? fade / 2
+        let length = matched ? min(0.8, max(0.25, beat * speed)) : max(0.5, min(1.5, beat * 2))
+        let swapped = smoothstep(unit((t - max(0, swap - length * 0.2)) / length))
+        let after = unit((t - swap) / max(0.5, fade - swap))
+        if outgoing {
+            let total = max(fade + ringOut, 0.3)
+            switch style {
+            case .smoothCrossfade: m.volume = cos(smoothstep(unit(t / total)) * .pi / 2)
+            case .overlap:
+                let start = fade * Self.overlapFadeStart
+                m.volume = cos(smoothstep(unit((t - start) / max(0.05, fade - start))) * .pi / 2)
+            case .cut: break
+            }
+            if onBeat, swapsBass { m.bass = 1 - swapped }
+            if onBeat { m.filter = (matched ? 1 : Self.blendFilter) * after }
+        } else {
+            switch style {
+            case .cut: m.volume = t < 0 ? 0 : 1
+            case .overlap: m.volume = t < 0 ? 0 : sin(smoothstep(unit(t / max(0.05, fade * Self.overlapFadeIn))) * .pi / 2)
+            case .smoothCrossfade: m.volume = sin(smoothstep(unit(t / fade)) * .pi / 2)
+            }
+            if onBeat, swapsBass { m.bass = swapped }
+            if style == .overlap { m.filter = 1 - unit(t / max(0.5, swap)) }
+        }
+        return m
+    }
+
+    /// "124 > 126 BPM · 16 bars"
+    var summary: String {
+        var parts: [String] = []
+        if let fromBPM, let toBPM { parts.append("\(Int(fromBPM.rounded())) > \(Int(toBPM.rounded())) BPM") }
+        if matched, beat > 0 {
+            parts.append("\(max(1, Int((fade / beat / 4).rounded()))) bars")
+        } else {
+            parts.append(onBeat ? "Filter blend" : "Crossfade")
+        }
+        return parts.joined(separator: " · ")
+    }
 }
 
 extension BeatAnalysis {
@@ -370,13 +480,7 @@ enum TransitionPlanner {
                      fallbackFade: TimeInterval,
                      kinds: (outgoing: SongKind, incoming: SongKind) = (.regular, .regular)) -> TransitionPlan {
         var plan = basePlan(tail: tail, length: length, head: head, kinds: kinds)
-        // When the beats line up and the basses swap, the outgoing song stays at full
-        // volume until the swap (the player holds it) and the mix runs to the end of its
-        // sound, so its outro is heard out under the rising new song rather than buried.
-        // Only when the beats line up: two unmatched tempos stay short and quiet together.
         if plan.matched, plan.swapsBass {
-            plan.fade += plan.ringOut
-            plan.ringOut = 0
             // A new song whose bass only comes in later (a drop after a thin intro):
             // the swap waits for it, or the low end drops out between the two.
             if let entry = bassEntry(head, from: plan.inAt) {
@@ -403,7 +507,7 @@ enum TransitionPlanner {
         let mixEnd = min(endA, (bodyEnd(tail) ?? endA) + 0.5)
         if !unplugged, !altered, var mix = matchedPlan(tail: tail, head: head, endA: mixEnd, startB: startB) {
             mix.swapsBass = bassCarries(tail, from: mix.outAt, to: mix.outAt + mix.fade)
-            mix.ringOut = max(0, endA - mixEnd)
+            mix.ringOut = max(0, endA - mix.outAt - mix.fade)
             return mix
         }
 
@@ -413,20 +517,20 @@ enum TransitionPlanner {
 
         if tail.isSteady && head.isSteady && !unplugged {
             // Both steady, tempos too far apart to match without audible stretching:
-            // a long blend over the end of the outgoing song, 32 beats (8 bars) kept to
-            // 10-14 s, starting on a downbeat. The bass swaps halfway so the two kicks
-            // are never both at full weight.
+            // a short blend over the end of the outgoing song, 3.5-4.5 s, starting on a
+            // downbeat (beats that can't line up clash, so they overlap as briefly as
+            // possible). The bass swaps halfway so the two kicks are never both at full weight.
             let beatPeriod = 60.0 / tail.bpm
-            let lengthBeats = min(14.0, max(10.0, 32 * beatPeriod)) / beatPeriod
+            let lengthBeats = min(4.5, max(3.5, 8 * beatPeriod)) / beatPeriod
             let rawStart = tail.beats.lastIndex(where: { $0 <= finalDownbeatA - lengthBeats * beatPeriod })
                 ?? max(0, lastBeatA - Int(lengthBeats))
             let startIndex = tail.snapDownbeat(atOrBefore: rawStart)
             var outAt = max(tail.start + 1, tail.beats.isEmpty ? mixEnd - 12 : tail.beats[startIndex])
             // Never fade a voice out mid-line: wait for the singing to stop (on the
-            // next downbeat), keeping at least 6 s for the blend.
+            // next downbeat), keeping at least 3 s for the blend.
             if let voice = tail.voiceEnd, voice > outAt {
                 let after = tail.beats.firstIndex(where: { $0 >= voice }).map { tail.beats[tail.snapDownbeat(atOrAfter: $0)] } ?? voice
-                outAt = max(outAt, min(after, mixEnd - 6))
+                outAt = max(outAt, min(after, mixEnd - 3))
                 // Back onto a downbeat at or before, so the next song still comes in on the one.
                 if let i = tail.beats.lastIndex(where: { $0 <= outAt + 0.02 }) {
                     outAt = max(tail.start + 1, tail.beats[tail.snapDownbeat(atOrBefore: i)])
@@ -462,13 +566,13 @@ enum TransitionPlanner {
         }
     }
 
-    /// Largest tempo gap a beat-matched mix bends across. Up to 2% the outgoing song
-    /// bends alone; past that both songs bend half the way, so neither moves more
-    /// than 2% (more than that and sustained synths wobble).
-    static let maxTempoGap = 0.04
+    /// Largest tempo gap a beat-matched mix bends across, as far as Spotify's Auto
+    /// was seen to go. Up to 2% the outgoing song bends alone; past that both songs
+    /// bend half the way, so neither moves more than about 5%.
+    static let maxTempoGap = 0.10
 
     /// A beat-matched mix, or nil when the beats aren't steady enough over the
-    /// overlap or the tempos are too far apart. 16 to 64 beats of the next song's
+    /// overlap or the tempos are too far apart. 2, 4, 8 or 16 bars of the next song's
     /// intro under the outgoing song's outro, downbeat on downbeat.
     private static func matchedPlan(tail: BeatAnalysis, head: BeatAnalysis,
                                     endA: TimeInterval, startB: TimeInterval) -> TransitionPlan? {
@@ -488,37 +592,11 @@ enum TransitionPlanner {
         let drop = bassIn.flatMap { $0 >= 8 ? $0 : nil } ?? dropAt(head, first: first).map { $0 - first }
         let outro = outroStart(tail, last: last)
 
-        // Prevent transition from invading the vocal chorus or main body of Song A:
-        var maxMixBeats: Int
-        if let outro {
-            // Outro detected where energy drops: constrain mix to the true outro section
-            maxMixBeats = max(16, min(64, ((last - outro + 4) / 16) * 16))
-        } else {
-            maxMixBeats = 48
-        }
         let layered = thinsOut(tail, last: last)
-        if !layered { maxMixBeats = min(maxMixBeats, 32) }
 
-        var candidates: [(startA: Int, count: Int, swapBeats: Int)] = []
+        // 16, 8, 4 or 2 bars, the longest that fits, the bass swapping in the middle.
+        let candidates = [64, 32, 16, 8].map { (startA: last - $0, count: $0, swapBeats: $0 / 2) }
 
-        // The next song's drop lands where the outgoing song's body ends, and the bass
-        // swaps there: the old song carries the low end until the new one takes it.
-        if let drop, drop >= 8, drop <= (layered ? 64 : maxMixBeats) {
-            candidates.append((startA: last - drop, count: drop, swapBeats: drop))
-        }
-
-        // Standard phrase automix (64, 48, 32, 16 beats) capped to available outro beats:
-        for count in [64, 48, 32, 16].filter({ $0 <= maxMixBeats }) {
-            // The bass swaps 16 beats before the end, or halfway through a 16-beat mix:
-            // earlier, the outgoing bass is gone while the new song is still too quiet to carry the low end.
-            candidates.append((startA: last - count, count: count, swapBeats: count <= 16 ? count / 2 : count - 16))
-        }
-
-        // A mix that starts while the outgoing song is still singing is kept only if
-        // nothing later is possible: the drop-aligned one (no gap between the songs),
-        // else the shortest, so the voice is covered least.
-        var underVoice: TransitionPlan?
-        var underVoiceIsDrop = false
         for cand in candidates {
             guard cand.startA >= 0, cand.startA + cand.count < tail.beats.count,
                   first + cand.count < head.beats.count else { continue }
@@ -547,8 +625,8 @@ enum TransitionPlanner {
 
             let outAt = gridA.first
             let inAt = max(0, gridB.first)
-            let fade = endA - outAt
-            guard fade >= 6 && fade <= 35 else { continue }
+            let fade = Double(cand.count) * gridA.period
+            guard fade >= 3 && fade <= 35 else { continue }
 
             var plan = TransitionPlan(outAt: outAt, inAt: inAt, fade: fade, onBeat: true,
                                       matched: true, speed: 1 / rateA, incomingSpeed: rateB, beat: gridA.period,
@@ -556,16 +634,9 @@ enum TransitionPlanner {
                                       drop: drop.map { head.beats[first + $0] },
                                       swapDelay: Double(cand.swapBeats) * gridA.period)
             plan.layered = layered
-            if let voice = tail.voiceEnd, outAt < voice - 0.5 {
-                if !underVoiceIsDrop {
-                    underVoice = plan
-                    underVoiceIsDrop = cand.swapBeats == cand.count
-                }
-                continue
-            }
             return plan
         }
-        return underVoice
+        return nil
     }
 
     /// Bar-sized steps (4 beats) through a stretch, compared against the next on loudness and bass.

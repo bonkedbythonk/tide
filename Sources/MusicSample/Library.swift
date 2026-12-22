@@ -479,6 +479,70 @@ import SwiftUI
         keep(playlistID)
     }
 
+    // MARK: Sorting for mixing
+
+    /// The playlist being listened to for sorting, and how far along it is.
+    var mixSort: (id: String, done: Int, total: Int)?
+
+    /// The order a playlist had before it was sorted, as row ids; empty if it wasn't.
+    func orderBeforeSort(_ playlistID: String) -> [String] {
+        DiskCache.load([String].self, "order-" + playlistID) ?? []
+    }
+
+    /// Reorders your playlist on YouTube so neighbouring tempos are close, keeping
+    /// the old order so it can be put back.
+    @MainActor
+    func sortForMixing(_ playlistID: String, tempo: @escaping (Song) async -> Double?) async {
+        guard mixSort == nil, let before = pages[playlistID]?.songs, before.count > 1 else { return }
+        guard before.allSatisfy({ $0.setVideoId != nil }) else { return showToast("Only your own playlists can be changed") }
+        var tempos: [Double?] = []
+        for (i, song) in before.enumerated() {
+            mixSort = (playlistID, i, before.count)
+            tempos.append(await tempo(song))
+        }
+        mixSort = nil
+        // Changed while it was being listened to: leave it alone.
+        guard let now = pages[playlistID]?.songs, now.map(\.setVideoId) == before.map(\.setVideoId) else {
+            return showToast("The playlist changed, so it wasn't sorted")
+        }
+        let sorted = smoothOrder(from: nil, tempos: tempos).map { before[$0] }
+        if orderBeforeSort(playlistID).isEmpty {
+            DiskCache.save(before.compactMap(\.setVideoId), "order-" + playlistID, now: true)
+        }
+        reorder(playlistID, to: sorted)
+        showToast("Sorted for mixing")
+    }
+
+    /// Puts a sorted playlist back; songs added since stay at the end.
+    func restoreOrder(_ playlistID: String) {
+        let saved = orderBeforeSort(playlistID)
+        guard let songs = pages[playlistID]?.songs, !saved.isEmpty else { return }
+        let place = Dictionary(uniqueKeysWithValues: saved.enumerated().map { ($1, $0) })
+        let restored = songs.enumerated().sorted {
+            (place[$0.element.setVideoId ?? ""] ?? saved.count + $0.offset)
+                < (place[$1.element.setVideoId ?? ""] ?? saved.count + $1.offset)
+        }.map(\.element)
+        DiskCache.save([String](), "order-" + playlistID, now: true)
+        reorder(playlistID, to: restored)
+        showToast("Old order restored")
+    }
+
+    private func reorder(_ playlistID: String, to songs: [Song]) {
+        let before = pages[playlistID]?.songs
+        withAnimation(.snappy) { pages[playlistID]?.songs = songs }
+        // Back to front, each row moved in front of the one that follows it.
+        let rows = songs.compactMap(\.setVideoId)
+        let moves: [JSON] = zip(rows, rows.dropFirst()).reversed().map {
+            ["action": "ACTION_MOVE_VIDEO_BEFORE", "setVideoId": $0, "movedSetVideoIdSuccessor": $1]
+        }
+        send(undo: { [weak self] in self?.pages[playlistID]?.songs = before ?? [] }) { [weak self, client] in
+            for start in stride(from: 0, to: moves.count, by: 100) {
+                try await client.editPlaylist(Self.plainID(playlistID), Array(moves[start..<min(start + 100, moves.count)]))
+            }
+            await MainActor.run { self?.keep(playlistID) }
+        }
+    }
+
     func remove(_ ids: [String], from playlistID: String) {
         if playlistID == Self.likedID {
             setLiked(ids, false)

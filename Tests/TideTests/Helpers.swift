@@ -219,11 +219,12 @@ func violations(_ p: TransitionPlan, tail: BeatAnalysis, head: BeatAnalysis, len
     if p.inAt > head.start + head.duration { v.append("inAt \(p.inAt) past head clip") }
     if p.matched {
         if !p.onBeat { v.append("matched but not onBeat") }
-        // Each song bends by the square root of a gap up to 4%: 1.0198 up, but 0.9798 down.
-        if abs(p.speed - 1) > 0.0205 { v.append("speed \(p.speed) bends more than 2%") }
-        if abs(p.incomingSpeed - 1) > 0.0205 { v.append("incomingSpeed \(p.incomingSpeed) bends more than 2%") }
+        // Each song bends by the square root of a gap up to 10%: 1.054 up, but 0.953 down.
+        if abs(p.speed - 1) > 0.055 { v.append("speed \(p.speed) bends more than 5%") }
+        if abs(p.incomingSpeed - 1) > 0.055 { v.append("incomingSpeed \(p.incomingSpeed) bends more than 5%") }
         if p.beat <= 0 { v.append("matched with beat \(p.beat)") }
-        if p.fade < 6 - 1e-9 { v.append("matched fade \(p.fade) < 6") }
+        // Two bars is the shortest mix: 3 s at 160 BPM.
+        if p.fade < 3 - 0.02 { v.append("matched fade \(p.fade) < 3") }
     } else {
         if p.speed != 1 || p.incomingSpeed != 1 { v.append("unmatched plan changes speed") }
     }

@@ -88,7 +88,14 @@ struct SongListView: View {
                 Text("Top songs").font(.title3.bold()).padding(.horizontal, 32).padding(.bottom, 10)
             }
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, item in
-                row(item, in: rows, playlist: visibleSongs, suggested: suggestedSongs)
+                VStack(spacing: 0) {
+                    // Only in the playlist's own order, where neighbours are what plays.
+                    if player.smartTransitions, playlistID != nil, index > 0, filter.isEmpty,
+                       sortOrder == [KeyPathComparator(\SongRowItem.number)] {
+                        TransitionButton(from: rows[index - 1].song, to: item.song, artwork: 40).padding(.leading, 46)
+                    }
+                    row(item, in: rows, playlist: visibleSongs, suggested: suggestedSongs)
+                }
                     .modifier(PanelRow(index: index, count: rows.count, on: wallpaper.isActive))
                     .tideRise(order: index + 1)
             }
@@ -188,7 +195,7 @@ struct SongListView: View {
                 if page.owned == true, let description = page.description, !description.isEmpty {
                     Text(description).foregroundStyle(.secondary).lineLimit(2)
                 }
-                HStack(spacing: 10) {
+                FlowLayout(spacing: 10) {
                     Button { player.playAll(visible) } label: {
                         Label("Play", systemImage: "play.fill")
                     }
@@ -197,6 +204,28 @@ struct SongListView: View {
                         Label("Shuffle", systemImage: "shuffle")
                     }
                     .buttonStyle(PillButtonStyle(prominent: false, active: player.shuffle))
+                    if page.owned == true, page.id != Library.likedID {
+                        if let sort = library.mixSort, sort.id == page.id {
+                            Text("Listening \(sort.done) of \(sort.total)…")
+                                .font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                        } else if library.orderBeforeSort(page.id).isEmpty {
+                            Button {
+                                Task { await library.sortForMixing(page.id) { await player.tempo(of: $0) } }
+                            } label: {
+                                Label("Sort for Mixing", systemImage: "wand.and.stars")
+                                    .labelStyle(SortLabelStyle(compact: router.panelVisible))
+                            }
+                            .buttonStyle(PillButtonStyle(prominent: false))
+                            .disabled(library.mixSort != nil)
+                            .help("Reorders this playlist on YouTube Music so tempos flow")
+                        } else {
+                            Button { library.restoreOrder(page.id) } label: {
+                                Label("Restore Order", systemImage: "arrow.uturn.backward")
+                                    .labelStyle(SortLabelStyle(compact: router.panelVisible))
+                            }
+                            .buttonStyle(PillButtonStyle(prominent: false))
+                        }
+                    }
                     if let allSongsID = page.allSongsID {
                         Button { router.go(.page(allSongsID)) } label: {
                             Label("All Songs", systemImage: "music.note.list")
@@ -648,6 +677,46 @@ struct SongRow: View {
             if !Task.isCancelled { player.prefetch(item.song) }
         }
         .onTapGesture(perform: tap)
+    }
+}
+
+/// Lays its children out left to right, starting a new row where the width runs out.
+private struct FlowLayout: Layout {
+    var spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        rows(in: proposal.width ?? .infinity, subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (view, origin) in zip(subviews, rows(in: bounds.width, subviews).origins) {
+            view.place(at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y), proposal: .unspecified)
+        }
+    }
+
+    private func rows(in width: CGFloat, _ subviews: Subviews) -> (origins: [CGPoint], size: CGSize) {
+        var origins: [CGPoint] = [], x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, widest: CGFloat = 0
+        for view in subviews {
+            let size = view.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > width { x = 0; y += rowHeight + spacing; rowHeight = 0 }
+            origins.append(CGPoint(x: x, y: y))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+            widest = max(widest, x - spacing)
+        }
+        return (origins, CGSize(width: widest, height: y + rowHeight))
+    }
+}
+
+/// A pill's title and icon, or just the icon when room is short.
+private struct SortLabelStyle: LabelStyle {
+    let compact: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 6) {
+            configuration.icon
+            if !compact { configuration.title }
+        }
     }
 }
 

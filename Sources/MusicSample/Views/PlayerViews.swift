@@ -72,10 +72,10 @@ struct NowPlayingInfo: View {
                                 .padding(3)
                                 .contentTransition(.symbolEffect(.replace))
                         }
-                    if let mix {
-                        MixTitles(mix: mix, to: s).id(mix.began)
-                    } else {
-                        VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let mix {
+                            MixTitles(mix: mix, to: s).id(mix.began)
+                        } else {
                             MarqueeText(text: s.title).font(.headline)
                             if let error = player.lastError {
                                 Text(error).font(.caption).foregroundStyle(.red).lineLimit(1).help(error)
@@ -85,6 +85,7 @@ struct NowPlayingInfo: View {
                                 ArtistLink(song: s).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                             }
                         }
+                        MixLine()
                     }
                 }
                 .id(shown.id)
@@ -163,6 +164,17 @@ private struct MixCover: View {
         .onAppear {
             let left = max(0.3, mix.seconds - Date().timeIntervalSince(mix.began))
             withAnimation(.easeInOut(duration: left)) { on = true }
+        }
+    }
+}
+
+/// What the coming mix will do. Its own view, so the countdown redraws only this.
+private struct MixLine: View {
+    @Environment(Player.self) private var player
+
+    var body: some View {
+        if let info = player.mixInfo {
+            Text(info).font(.caption2).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).help(info)
         }
     }
 }
@@ -420,6 +432,7 @@ struct PlayerExtras: View {
         let active = router.panelTab == tab && (router.showNowPlaying ? router.nowPlayingPanel : router.panelVisible)
         return Button {
             if router.showNowPlaying {
+                router.transition = nil
                 withAnimation(.snappy) {
                     if router.nowPlayingPanel, router.panelTab == tab {
                         router.nowPlayingPanel = false
@@ -497,14 +510,20 @@ struct SidePanelView: View {
 
     var body: some View {
         @Bindable var router = router
-        VStack(spacing: 0) {
-            PillSwitch(options: [("Up Next", PanelTab.queue), ("Lyrics", PanelTab.lyrics), ("Comments", PanelTab.comments)],
-                       selection: $router.panelTab)
-                .padding(12)
-            switch router.panelTab {
-            case .queue: QueueView()
-            case .lyrics: LyricsView(fontSize: 20)
-            case .comments: CommentsView()
+        Group {
+            if let pair = router.transition {
+                TransitionPanel(from: pair.from, to: pair.to).id(pair.from.id + pair.to.id)
+            } else {
+                VStack(spacing: 0) {
+                    PillSwitch(options: [("Up Next", PanelTab.queue), ("Lyrics", PanelTab.lyrics), ("Comments", PanelTab.comments)],
+                               selection: $router.panelTab)
+                        .padding(12)
+                    switch router.panelTab {
+                    case .queue: QueueView()
+                    case .lyrics: LyricsView(fontSize: 20)
+                    case .comments: CommentsView()
+                    }
+                }
             }
         }
         // Over a wallpaper: inside the main panel, the window's wallpaper a touch darker.
@@ -545,13 +564,18 @@ struct QueueView: View {
             }
             ForEach(QueueEntry.list(player.upNext)) { entry in
                 let i = entry.index, s = entry.song
-                QueueRow(song: s, current: false)
-                    .padding(8)
-                    .contentShape(Rectangle())
-                    .modifier(HoverHighlight())
-                    .onTapGesture { player.jump(to: player.index + 1 + i) }
-                    .contextMenu { SongMenu(songs: [s], upNextIndex: i) }
-                    .queueRowStyle()
+                VStack(spacing: 2) {
+                    if player.smartTransitions, let before = i == 0 ? player.current : player.upNext[i - 1] {
+                        TransitionButton(from: before, to: s, artwork: 36).padding(.leading, 8)
+                    }
+                    QueueRow(song: s, current: false)
+                        .padding(8)
+                        .contentShape(Rectangle())
+                        .modifier(HoverHighlight())
+                        .onTapGesture { player.jump(to: player.index + 1 + i) }
+                        .contextMenu { SongMenu(songs: [s], upNextIndex: i) }
+                }
+                .queueRowStyle()
             }
             .onMove { player.moveUpNext(from: $0, to: $1) }
             .onDelete { player.removeUpNext(at: $0) }
@@ -948,7 +972,12 @@ struct NowPlayingView: View {
                             Group {
                                 switch router.panelTab {
                                 case .lyrics: LyricsView(fontSize: 28)
-                                case .queue: NowPlayingQueue()
+                                case .queue:
+                                    if let pair = router.transition {
+                                        TransitionPanel(from: pair.from, to: pair.to).id(pair.from.id + pair.to.id)
+                                    } else {
+                                        NowPlayingQueue()
+                                    }
                                 case .comments: CommentsView()
                                 }
                             }
@@ -1076,6 +1105,9 @@ struct NowPlayingQueue: View {
                 LazyVStack(alignment: .leading, spacing: 2) {
                   ForEach(QueueEntry.list(player.upNext)) { entry in
                     let i = entry.index, s = entry.song
+                    if player.smartTransitions, let before = i == 0 ? player.current : player.upNext[i - 1] {
+                        TransitionButton(from: before, to: s, artwork: 36).padding(.leading, 8)
+                    }
                     QueueRow(song: s, current: false)
                         .padding(8)
                         .contentShape(Rectangle())

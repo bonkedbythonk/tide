@@ -47,15 +47,15 @@ import Testing
         #expect(d.offsets.count >= 16, "only \(d.offsets.count) beats of overlap")
     }
 
-    @Test(arguments: [(128.0, 140.0), (100, 128), (140, 120), (90, 110)])
+    @Test(arguments: [(128.0, 150.0), (100, 128), (140, 120), (90, 110)])
     func distantTemposBlendOnTheOne(out: Double, inn: Double) throws {
         let m = try Self.mix(out, inn)
         #expect(violations(m.plan, tail: m.tail, head: m.head, length: Self.length, kinds: (.regular, .regular)).isEmpty)
         #expect(!m.plan.matched)
         #expect(m.plan.onBeat)
-        // The code comment says 10-14 s; snapping the start back to a downbeat and running
-        // on to the end of the body adds up to a bar or two, so 16-18 s is normal.
-        #expect(m.plan.fade >= 6 && m.plan.fade <= 20, "fade \(m.plan.fade)")
+        // Short, 3.5-4.5 s; snapping the start back to a downbeat and running on to the
+        // end of the body adds up to a bar or two.
+        #expect(m.plan.fade >= 3 && m.plan.fade <= 10, "fade \(m.plan.fade)")
         let d = try #require(Drift(plan: m.plan, outBeats: m.outBeats, inBeats: m.inBeats, beats: 0))
         #expect(abs(d.offsets[0]) < 0.03, "first beats \(Int(d.offsets[0] * 1000)) ms apart")
         #expect(d.outIndex % 4 == 0 && d.inIndex % 4 == 0, "blend opens off the one (\(d.outIndex % 4), \(d.inIndex % 4))")
@@ -107,10 +107,11 @@ import Testing
     }
 
     @Test(arguments: [170.0, 180.0, 186.0])
-    func voiceIsNotFadedMidLine(voice: Double) throws {
+    func onlyBeatMatchedMixesRunUnderVoice(voice: Double) throws {
         let m = try Self.mix(128, 127, voiceEnd: voice)
         #expect(violations(m.plan, tail: m.tail, head: m.head, length: Self.length, kinds: (.regular, .regular)).isEmpty)
-        #expect(m.plan.outAt >= voice - 0.5, "next song starts at \(m.plan.outAt), voice runs to \(voice)")
+        // Beat-matched mixes run under the outgoing voice, as Spotify's do; blends never do.
+        #expect(m.plan.matched || m.plan.outAt >= voice - 0.5, "next song starts at \(m.plan.outAt), voice runs to \(voice)")
     }
 
     @Test func planIsDeterministic() throws {
@@ -184,7 +185,7 @@ import Testing
     }
 
     @Test func tooFarApartIsABlend() {
-        let p = Self.plan(Make.analysis(start: 125, bpm: 128), Make.analysis(bpm: 120))  // 6.7%
+        let p = Self.plan(Make.analysis(start: 125, bpm: 128), Make.analysis(bpm: 112))  // 14%
         #expect(!p.matched && p.onBeat)
         #expect(p.speed == 1 && p.incomingSpeed == 1)
     }
@@ -210,8 +211,8 @@ import Testing
     }
 
     @Test func outgoingWithoutBassDoesNotSwap() {
-        // Outro has already dropped its kick and bass.
-        let tail = Make.analysis(start: 125, bassLevel: { $0 > 186 ? -45 : -6 })
+        // The whole mix window (16 bars) lies in an outro that has already dropped its kick and bass.
+        let tail = Make.analysis(start: 125, bassLevel: { $0 > 168 ? -45 : -6 })
         let p = Self.plan(tail, Make.analysis())
         #expect(!p.swapsBass)
     }

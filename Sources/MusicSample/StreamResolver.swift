@@ -18,13 +18,43 @@ actor StreamResolver {
     enum Failure: LocalizedError {
         case missingTool
         case ytdlp(String)
+        case timedOut
+        case busy
 
         var errorDescription: String? {
             switch self {
             case .missingTool: "yt-dlp not found. Install it with: brew install yt-dlp"
             case .ytdlp(let message): message
+            case .timedOut: "YouTube took too long to answer"
+            case .busy: "Waiting before asking YouTube for more songs"
             }
         }
+
+        /// Another try, or another song, would fail the same way.
+        var isFinal: Bool {
+            switch self {
+            case .missingTool: true
+            case .ytdlp(let message): Self.isBotCheck(message)
+            case .timedOut, .busy: false
+            }
+        }
+
+        static func isBotCheck(_ message: String) -> Bool {
+            message.contains("not a bot") || message.contains("Error 429") || message.contains("Too Many Requests")
+        }
+    }
+
+    typealias Fetch = @Sendable (_ videoId: String, _ video: Bool, _ maxHeight: Int, _ aac: Bool) async throws -> Streams
+    /// Gets fresh links; tests put their own in.
+    private let fetch: Fetch
+
+    init(fetch: @escaping Fetch = StreamResolver.fetchFromYouTube) { self.fetch = fetch }
+
+    static let fetchFromYouTube: Fetch = { videoId, video, maxHeight, aac in
+        async let gain = loudnessGain(videoId)
+        var streams = try await run(videoId, video: video, maxHeight: maxHeight, client: nil, aac: aac)
+        streams.gainDb = await gain
+        return streams
     }
 
     private var cache: [String: Streams] = [:]
@@ -46,12 +76,7 @@ actor StreamResolver {
         if let hit = cache[key], hit.resolvedAt.timeIntervalSinceNow > -4 * 3600 { return hit }
         if let running = inFlight[key] { return try await running.value }
         recentRequests.append(.now)
-        let task = Task {
-            async let gain = Self.loudnessGain(videoId)
-            var streams = try await Self.run(videoId, video: video, maxHeight: maxHeight, client: nil, aac: aac)
-            streams.gainDb = await gain
-            return streams
-        }
+        let task = Task { [fetch] in try await fetch(videoId, video, maxHeight, aac) }
         inFlight[key] = task
         defer { inFlight[key] = nil }
         do {
@@ -62,6 +87,22 @@ actor StreamResolver {
             noteFailure(error)
             throw error
         }
+    }
+
+    /// Drops a song's links after one of them failed, so the next try gets new ones.
+    func forget(_ videoId: String) {
+        for key in cache.keys where key.hasPrefix(videoId + "#") { cache[key] = nil }
+    }
+
+    /// A song's audio for listening to its tempo: waits its turn in the background
+    /// budget, and gives up while YouTube is asking "are you a bot".
+    func resolveInBackground(_ videoId: String) async throws -> Streams {
+        if let hit = cache[videoId + "#a"], hit.resolvedAt.timeIntervalSinceNow > -4 * 3600 { return hit }
+        while !backgroundAllowed {
+            if Date() < backOffUntil { throw Failure.busy }
+            try await Task.sleep(for: .seconds(Self.backgroundSpacing))
+        }
+        return try await resolve(videoId, video: false)
     }
 
     private var prefetchQueue: [(id: String, video: Bool, maxHeight: Int)] = []
@@ -82,8 +123,7 @@ actor StreamResolver {
     }
 
     private func noteFailure(_ error: Error) {
-        let text = error.localizedDescription
-        if text.contains("not a bot") || text.contains("429") || text.contains("Too Many Requests") {
+        if Failure.isBotCheck(error.localizedDescription) {
             backOffUntil = Date().addingTimeInterval(Self.backOff)
             prefetchQueue.removeAll()
         }
@@ -161,7 +201,7 @@ actor StreamResolver {
                    : "bv*[height<=\(maxHeight)]+ba/b[height<=\(maxHeight)]/b")
             : aac ? "ba[ext=m4a]" : "ba/b"
         let page = video ? "https://www.youtube.com/watch?v=" : "https://music.youtube.com/watch?v="
-        if let warm = await YTDLPWorker.shared.resolve(url: page + videoId, format: format, client: client, cookies: cookieFile?.path),
+        if let warm = try await YTDLPWorker.shared.resolve(url: page + videoId, format: format, client: client, cookies: cookieFile?.path),
            let first = warm.urls.first {
             let availableAt = Date(timeIntervalSince1970: warm.availableAt)
             // Separate video and audio streams come back as two URLs: video, then audio.
@@ -192,6 +232,7 @@ actor StreamResolver {
 
         return try await withCheckedThrowingContinuation { continuation in
             process.terminationHandler = { p in
+                if p.terminationReason == .uncaughtSignal { return continuation.resume(throwing: Failure.timedOut) }
                 let stdout = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
                 let stderr = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
                 let lines = stdout.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
@@ -209,6 +250,9 @@ actor StreamResolver {
             }
             do {
                 try process.run()
+                DispatchQueue.global().asyncAfter(deadline: .now() + 30) {
+                    if process.isRunning { process.terminate() }
+                }
             } catch {
                 continuation.resume(throwing: error)
             }

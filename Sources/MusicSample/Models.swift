@@ -153,9 +153,9 @@ enum SongDrag {
 /// JSON snapshots on disk, so Home and playlists show instantly on launch while
 /// fresh copies load in the background.
 enum DiskCache {
-    private static let directory: URL = {
+    static let directory: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let dir = base.appendingPathComponent("MusicApp/cache", isDirectory: true)
+        let dir = base.appendingPathComponent("\(AppFiles.folder)/cache", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }()
@@ -179,6 +179,9 @@ enum DiskCache {
     }
 
     static func clear() {
-        queue.async { try? FileManager.default.removeItem(at: directory) }
+        queue.async {
+            try? FileManager.default.removeItem(at: directory)
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
     }
 }

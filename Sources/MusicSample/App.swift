@@ -11,6 +11,7 @@ struct MusicSampleApp: App {
     @State private var wallpaper = WallpaperStore()
     @State private var tvServer = TVServer()
     @State private var sidebar = SidebarState()
+    @State private var tools = ToolUpdates()
 
     /// ⌘1–⌘9: the fixed sections, then your playlists in sidebar order.
     private var goTargets: [(String, Route)] {
@@ -35,6 +36,7 @@ struct MusicSampleApp: App {
                 .environment(wallpaper)
                 .environment(tvServer)
                 .environment(sidebar)
+                .environment(tools)
                 .frame(minWidth: 1000, minHeight: 640)
                 .onAppear {
                     NSApp.activate(ignoringOtherApps: true)
@@ -104,6 +106,7 @@ struct RootView: View {
     @State private var canvasSize = CGSize.zero
     @Environment(Router.self) private var router
     @Environment(SidebarState.self) private var sidebar
+    @Environment(ToolUpdates.self) private var tools
     @State private var swipe = SwipeTracker()
 
     private var content: some View {
@@ -288,11 +291,20 @@ struct RootView: View {
                 if songs.isEmpty { library.showToast("Found nothing for \"\(prompt)\"") }
                 return songs
             }
+            player.notice = { [library] in library.showToast($0) }
             player.latest = { [library] in library.song($0) }
             player.reportPlay = { [library] in await library.client.addToHistory($0.id) }
             if Demo.isOn { Demo.open(UserDefaults.standard.string(forKey: "demoScreen"), router: router) }
         }
         .task { await library.start() }
+        .task {
+            guard !Demo.isOn else { return }
+            while !Task.isCancelled {
+                await tools.check()
+                if !tools.outdated.isEmpty { library.showToast("Update available: \(tools.outdated.joined(separator: ", ")). See Settings.") }
+                try? await Task.sleep(for: .seconds(24 * 3600))
+            }
+        }
         // Signed in (cookies written), before the library refresh finishes.
         .onChange(of: library.state) { old, new in
             if old == .starting, new == .ready || new == .loading { Task { await player.prepareRestored() } }

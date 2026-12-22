@@ -74,6 +74,9 @@ final class MpvEngine {
     var onFileLoaded: (() -> Void)?
     var onError: ((String) -> Void)?
 
+    /// Tests play into mpv's "null" output, which makes no sound.
+    nonisolated(unsafe) static var audioOutput: String?
+
     private var mpv: OpaquePointer?
     private var pictureWidth = 0
     private var pictureHeight = 0
@@ -94,7 +97,7 @@ final class MpvEngine {
         + "@highs:lavfi=[equalizer=f=7000:t=o:w=1.5:g=0,equalizer=f=11000:t=o:w=1.5:g=0,equalizer=f=15000:t=o:w=1.5:g=0]"
 
     /// Before the level reading: catches the peaks two songs summed can reach, and
-    /// loudness-matched or EQ-boosted ones, which would clip. Does nothing under 0.95.
+    /// loudness-matched ones, which would clip. Does nothing under 0.95.
     private static let limiterFilter = "@limit:lavfi=[alimiter=limit=0.95:attack=5:release=80:level=0]"
 
     /// Last in the chain: EBU R128 loudness measured on what plays, passed through
@@ -124,9 +127,12 @@ final class MpvEngine {
             ("osc", "no"), ("osd-level", "0"),
             ("idle", "yes"), ("keep-open", "no"), ("ytdl", "no"),
             ("cache", "yes"), ("demuxer-max-bytes", "64M"), ("demuxer-readahead-secs", "20"),
+            // A dead connection fails, and is retried, sooner than after mpv's minute.
+            ("network-timeout", "15"),
             ("audio-display", "no"), ("terminal", "yes"), ("msg-level", "all=warn"),
         ]
         for (k, v) in options { mpv_set_option_string(handle, k, v) }
+        if let output = Self.audioOutput { mpv_set_option_string(handle, "ao", output) }
         // From anicat: on macOS 27, mpv 0.41's CoreAudio output fails to start with
         // planar audio and then crashes on the next device change. Interleaved float
         // stereo makes it start.
@@ -187,20 +193,6 @@ final class MpvEngine {
             hasLevelFilter = false
             hasBassFilter = trySet("af", Self.bassFilter)
         }
-        if hasBassFilter == true, !preset.isEmpty { applyPreset() }
-    }
-
-    /// The listener's EQ preset (ffmpeg filters), after the transition bands. Changing
-    /// it rebuilds the chain, which also puts those bands back at 0 dB.
-    var preset = "" {
-        didSet { if preset != oldValue, hasBassFilter == true { applyPreset() } }
-    }
-
-    private func applyPreset() {
-        let chain = (preset.isEmpty ? Self.bassFilter : Self.bassFilter + ",@eq:lavfi=[\(preset)]")
-            + (hasLimiter ? "," + Self.limiterFilter : "")
-        let levels = hasLevelFilter ? "," + Self.levelFilter : ""
-        if !trySet("af", chain + levels) { _ = trySet("af", Self.bassFilter + levels) }
     }
 
     /// Low end in dB: 0 is as mastered, -24 all but removes the bass.

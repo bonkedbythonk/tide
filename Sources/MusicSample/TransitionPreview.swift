@@ -68,7 +68,6 @@ import Observation
         for (i, (engine, stream, start)) in [(old, a, plan.outAt - Self.lead), (new, b, plan.inAt)].enumerated() {
             engine.onFileLoaded = { loaded[i] = true }
             engine.onError = { TransitionStore.log.error("preview: mpv \($0, privacy: .public)") }
-            engine.preset = player.eq.filter
             _ = engine.trySet("ao-volume", "0")
             engine.set("volume", String(format: "%.1f", player.volume * player.volume * 100))
             engine.set("speed", String(format: "%.4f", i == 0 ? rate : plan.matched ? plan.incomingSpeed : 1))

@@ -101,7 +101,7 @@ enum PinterestFeed {
 
     static func folder(for boardID: String) -> URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appending(path: "MusicApp/wallpapers/\(boardID.filter { $0.isLetter || $0.isNumber })", directoryHint: .isDirectory)
+            .appending(path: "\(AppFiles.folder)/wallpapers/\(boardID.filter { $0.isLetter || $0.isNumber })", directoryHint: .isDirectory)
     }
 
     static func pictures(in folder: URL) -> [URL] {

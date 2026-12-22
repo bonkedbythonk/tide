@@ -56,7 +56,7 @@ final class YTClient {
             .filter { $0.domain.hasSuffix("youtube.com") || $0.domain.hasSuffix("google.com") }
         guard !cookies.isEmpty else { return nil }
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("MusicApp", isDirectory: true)
+            .appendingPathComponent(AppFiles.folder, isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let file = dir.appendingPathComponent("cookies.txt")
         var lines = ["# Netscape HTTP Cookie File"]
@@ -76,7 +76,7 @@ final class YTClient {
     static func signOut() async {
         let store = WKWebsiteDataStore.default()
         let cookieFile = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("MusicApp/cookies.txt")
+            .appendingPathComponent("\(AppFiles.folder)/cookies.txt")
         try? FileManager.default.removeItem(at: cookieFile)
         StreamResolver.cookieFile = nil
         let records = await store.dataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes())

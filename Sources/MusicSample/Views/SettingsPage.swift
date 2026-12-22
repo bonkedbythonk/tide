@@ -6,6 +6,7 @@ struct SettingsPage: View {
     @Environment(Player.self) private var player
     @Environment(Library.self) private var library
     @Environment(Router.self) private var router
+    @Environment(ToolUpdates.self) private var tools
     @State private var noticesPreview: URL?
 
     /// Copied into Tide.app/Contents/Resources by run.sh; nil under `swift run`.
@@ -20,19 +21,9 @@ struct SettingsPage: View {
                 .padding(.top, 50)
             Form {
                 Section("Playback") {
-                    LabeledContent("Crossfade") {
-                        HStack {
-                            Slider(value: $player.crossfade, in: 0...12, step: 1)
-                            Text(player.crossfade == 0 ? "Off" : "\(Int(player.crossfade)) s")
-                                .monospacedDigit().frame(width: 34, alignment: .trailing)
-                        }
-                    }
-                    .disabled(player.smartTransitions)
-                    .help(player.smartTransitions ? "Smart transitions choose the crossfade" : "")
+                    TransitionSettings()
                     Toggle("Autoplay similar songs", isOn: $player.autoplay)
-                    Toggle("Smooth transitions", isOn: $player.smoothTransitions)
                     Toggle("Match YouTube Music loudness", isOn: $player.matchLoudness)
-                    Toggle("Show what's playing on Discord", isOn: $player.discordPresence)
                     Toggle("Add songs you play to your YouTube history", isOn: $player.addToHistory)
                     Picker("Video quality", selection: $player.videoQuality) {
                         ForEach([480, 720, 1080, 1440, 2160], id: \.self) { Text("\($0)p").tag($0) }
@@ -51,6 +42,25 @@ struct SettingsPage: View {
                 Section("Help") {
                     LabeledContent("Keyboard shortcuts") {
                         Button("Show") { router.showShortcuts = true }
+                    }
+                    LabeledContent {
+                        Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([PlaybackLog.url]) }
+                            .disabled(!FileManager.default.fileExists(atPath: PlaybackLog.url.path))
+                    } label: {
+                        Text("Playback log")
+                        Text("Songs that failed to play, and why.")
+                    }
+                    if !tools.outdated.isEmpty {
+                        LabeledContent {
+                            Button("Copy Command") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(tools.command, forType: .string)
+                                library.showToast("Paste it in Terminal, then reopen Tide")
+                            }
+                        } label: {
+                            Text("Update available: \(tools.outdated.joined(separator: ", "))")
+                            Text("Tide plays through it. Old versions stop working when YouTube changes.")
+                        }
                     }
                 }
                 Section {

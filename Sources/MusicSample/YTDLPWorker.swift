@@ -3,6 +3,7 @@ import Foundation
 /// Keeps one yt-dlp process running (as a library, in Homebrew yt-dlp's own Python)
 /// instead of starting yt-dlp for every song: about 1.7 s per song instead of ~2.9 s.
 /// Returns nil whenever it can't help, and the caller falls back to plain yt-dlp.
+/// Throws when YouTube turned the request down as a bot's: asking again makes it worse.
 actor YTDLPWorker {
     static let shared = YTDLPWorker()
 
@@ -18,7 +19,7 @@ actor YTDLPWorker {
     private var nextID = 1
     private var pending: [Int: CheckedContinuation<[String: Any]?, Never>] = [:]
 
-    func resolve(url: String, format: String, client: String?, cookies: String?) async -> Result? {
+    func resolve(url: String, format: String, client: String?, cookies: String?) async throws -> Result? {
         guard ensureRunning(), let input else { return nil }
         let id = nextID
         nextID += 1
@@ -34,6 +35,9 @@ actor YTDLPWorker {
             pending[id] = continuation
             input.write(line)
         }
+        if let error = reply?["error"] as? String, StreamResolver.Failure.isBotCheck(error) {
+            throw StreamResolver.Failure.ytdlp(error)
+        }
         guard let reply, reply["ok"] as? Bool == true,
               let strings = reply["urls"] as? [String], !strings.isEmpty else { return nil }
         return Result(urls: strings.compactMap(URL.init(string:)),
@@ -48,7 +52,7 @@ actor YTDLPWorker {
         if process?.isRunning == true { return true }
         guard FileManager.default.isExecutableFile(atPath: Self.python) else { return false }
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("MusicApp", isDirectory: true)
+            .appendingPathComponent(AppFiles.folder, isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let scriptURL = dir.appendingPathComponent("ytdlp_worker.py")
         guard (try? Self.script.write(to: scriptURL, atomically: true, encoding: .utf8)) != nil else { return false }

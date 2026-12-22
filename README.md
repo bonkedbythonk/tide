@@ -15,7 +15,8 @@
 ## Features
 
 - Your YouTube Music library: Home, Search, Liked Songs, albums, playlists and artist pages.
-- Plays through libmpv: crossfade, loudness matching, smooth fades on pause and skip.
+- Plays through libmpv: gapless, crossfade or beat-matched mixes, and loudness matching.
+- A song that won't play gets a fresh link, then is skipped; music carries on when the internet is back.
 - Switch between the song and its music video without the audio stopping.
 - Picks up where you left off, and keeps going with similar songs when the queue runs out.
 - Synced lyrics, a command palette (Cmd-K) and keyboard shortcuts for everything (press ?).
@@ -66,10 +67,10 @@ outdated yt-dlp.
 ```bash
 git clone https://github.com/bonkedbythonk/tide.git
 cd tide
-./run.sh
+./run.sh --install
 ```
 
-`run.sh` builds a release binary, wraps it in `Tide.app` and opens it. Needs the
+This builds a release binary and puts `Tide.app` in Applications. Needs the
 Xcode command line tools.
 
 </details>

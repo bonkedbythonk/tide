@@ -81,6 +81,8 @@ struct NowPlayingInfo: View {
                                 Text(error).font(.caption).foregroundStyle(.red).lineLimit(1).help(error)
                             } else if player.isLoading {
                                 Text("Loading…").font(.subheadline).foregroundStyle(.secondary)
+                            } else if player.isBuffering {
+                                Text("Buffering…").font(.subheadline).foregroundStyle(.secondary)
                             } else {
                                 ArtistLink(song: s).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                             }
@@ -407,16 +409,6 @@ struct PlayerExtras: View {
             }
             panelButton("quote.bubble", tab: .lyrics, help: "Lyrics")
             panelButton("list.bullet", tab: .queue, help: "Up Next")
-            Button { player.discordPresence.toggle() } label: {
-                Image(nsImage: DiscordLogo.image)
-                    .renderingMode(.template)
-                    .resizable()
-                    .scaledToFit()
-                    // Measured against the symbols beside it: about 15 pt wide, 12 tall.
-                    .frame(width: 15, height: 15)
-                    .foregroundStyle(player.discordPresence ? Color.primary : Color.secondary)
-            }
-            .help(player.discordPresence ? "Showing what's playing on Discord" : "Not showing on Discord")
             PopoverButton(symbol: "slider.vertical.3", help: "Sound") { SoundPopover() }
             HStack(spacing: 6) {
                 Image(systemName: player.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
@@ -467,34 +459,42 @@ struct PopoverButton<Content: View>: View {
     }
 }
 
+/// How songs follow each other, the same in Settings and the Sound popover.
+struct TransitionSettings: View {
+    @Environment(Player.self) private var player
+
+    var body: some View {
+        @Bindable var player = player
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Transitions")
+            Picker("Transitions", selection: $player.transitions) {
+                ForEach(TransitionMode.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            Text(player.transitions.explanation).font(.caption).foregroundStyle(.secondary)
+        }
+        if player.transitions == .crossfade {
+            LabeledContent("Crossfade") {
+                HStack {
+                    Slider(value: $player.crossfade, in: 1...12, step: 1)
+                    Text("\(Int(player.crossfade)) s").monospacedDigit().frame(width: 34, alignment: .trailing)
+                }
+            }
+        }
+    }
+}
+
 struct SoundPopover: View {
     @Environment(Player.self) private var player
 
     var body: some View {
         @Bindable var player = player
         Form {
-            LabeledContent("Crossfade") {
-                HStack {
-                    Slider(value: $player.crossfade, in: 0...12, step: 1)
-                    Text(player.crossfade == 0 ? "Off" : "\(Int(player.crossfade)) s")
-                        .monospacedDigit().frame(width: 34, alignment: .trailing)
-                }
-            }
-            .disabled(player.smartTransitions)
-            .help(player.smartTransitions ? "Smart transitions choose the crossfade" : "")
-            Toggle("Smart transitions", isOn: $player.smartTransitions)
-                .help("Crossfade on the beat and skip quiet endings and intros (needs ffmpeg). Off for videos.")
+            TransitionSettings()
             Toggle("Autoplay similar songs", isOn: $player.autoplay)
                 .help("When the queue runs out, keep going with YouTube Music's radio for the last song")
-            Toggle("Gapless playback", isOn: $player.gapless)
-                .disabled(player.smartTransitions || player.crossfade > 0)
-                .help("Start the next song the moment this one ends (when there's no crossfade)")
             Toggle("Match YouTube Music loudness", isOn: $player.matchLoudness)
-            Toggle("Smooth transitions", isOn: $player.smoothTransitions)
-                .help("Fade the volume on pause, resume and skip")
-            Picker("Equalizer", selection: $player.eq) {
-                ForEach(EQPreset.allCases) { Text($0.rawValue).tag($0) }
-            }
             Picker("Sleep timer", selection: $player.sleepTimer) {
                 ForEach(SleepTimer.allCases) { Text($0.rawValue).tag($0) }
             }

@@ -28,7 +28,8 @@ long-running yt-dlp worker on Homebrew's Python.
 ```bash
 brew install yt-dlp deno
 swift build          # debug build, to check it compiles
-./run.sh             # release build, wrapped in Tide.app and opened
+./run.sh             # release build as Tide Dev.app, opened; it signs in separately
+./run.sh --install   # the same build as Tide.app in /Applications
 ```
 
 You need an Apple silicon Mac on macOS 15 or later and the Xcode command line

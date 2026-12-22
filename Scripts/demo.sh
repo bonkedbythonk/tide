@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Opens a second Tide window filled with made-up songs, playlists and abstract
 # covers, for screenshots. Your own library, queue and caches are not touched.
-# Needs ImageMagick (brew install imagemagick) and Tide.app built once with ./run.sh.
+# Needs ImageMagick (brew install imagemagick) and Tide Dev.app built once with ./run.sh.
 set -e
 cd "${0:A:h}/.."
 dir=${TMPDIR:-/tmp}/tide-demo
@@ -20,7 +20,7 @@ fi
 # Its own copy of the app with a fresh binary, so a Tide you have open keeps playing.
 swift build -c release
 rm -rf $dir/Tide.app
-cp -R Tide.app $dir/Tide.app
+cp -R "Tide Dev.app" $dir/Tide.app
 cp .build/release/MusicSample $dir/Tide.app/Contents/MacOS/
 # Optional first argument: the screen to open on (playlist, nowplaying, settings).
 open -n $dir/Tide.app --args --demo -demoScreen "${1:-home}" -demoCovers $dir \

@@ -1,6 +1,6 @@
 import AppKit
+import Network
 import SwiftUI
-
 
 enum RepeatMode: String { case off, all, one }
 
@@ -14,19 +14,26 @@ enum Prefs {
     static func set(_ value: Any, _ key: String) { d.set(value, forKey: key) }
 }
 
-enum EQPreset: String, CaseIterable, Identifiable {
-    case flat = "Flat", bass = "Bass boost", vocal = "Vocal", treble = "Treble boost", night = "Late night"
+/// How one song goes into the next.
+enum TransitionMode: String, CaseIterable, Identifiable {
+    case off = "Off", gapless = "Gapless", crossfade = "Crossfade", auto = "Auto"
     var id: String { rawValue }
-    /// ffmpeg filters for mpv, turned down where they boost so loud songs don't clip.
-    var filter: String {
+
+    var explanation: String {
         switch self {
-        case .flat: ""
-        case .bass: "equalizer=f=60:t=o:w=2:g=6,equalizer=f=150:t=o:w=1.5:g=3,volume=0.6"
-        case .vocal: "equalizer=f=120:t=o:w=1.5:g=-3,equalizer=f=2500:t=o:w=1.5:g=4,volume=0.75"
-        case .treble: "equalizer=f=3000:t=o:w=1.5:g=2,equalizer=f=9000:t=o:w=2:g=6,volume=0.6"
-        // Quiet parts up, loud parts down.
-        case .night: "acompressor=threshold=0.1:ratio=4:attack=20:release=250:makeup=2"
+        case .off: "Each song plays to its end, then the next one loads."
+        case .gapless: "The next song starts the moment this one ends."
+        case .crossfade: "The end of each song overlaps the start of the next."
+        case .auto: "Tide listens to both songs and mixes them on the beat (needs ffmpeg). Off for videos."
         }
+    }
+
+    /// The saved choice, or what the separate switches of Tide 0.5 add up to.
+    static func saved(in d: UserDefaults = .standard) -> TransitionMode {
+        if let mode = d.string(forKey: "transitions").flatMap(TransitionMode.init) { return mode }
+        if d.bool(forKey: "smartTransitions") { return .auto }
+        if d.double(forKey: "crossfade") > 0 { return .crossfade }
+        return d.object(forKey: "gapless") as? Bool == false ? .off : .gapless
     }
 }
 
@@ -46,6 +53,19 @@ enum SleepTimer: String, CaseIterable, Identifiable {
     var scrubPosition: TimeInterval?
     var duration: TimeInterval = 0
     var lastError: String?
+    /// Playing, but waiting for more of the song to arrive.
+    private(set) var isBuffering = false
+    /// Shows a short message; set by the app.
+    @ObservationIgnored var notice: ((String) -> Void)?
+    @ObservationIgnored private var recovery = PlaybackRecovery()
+    /// Where the current load started, to tell when it has really played.
+    @ObservationIgnored private var loadedFrom: TimeInterval = 0
+    @ObservationIgnored private var stallCheck: DispatchWorkItem?
+    @ObservationIgnored private var network: NWPathMonitor?
+    @ObservationIgnored private var isOnline = true
+    /// When the music stopped for lack of internet; it carries on if that's back soon.
+    @ObservationIgnored private var offlineSince: Date?
+    @ObservationIgnored private var lastSessionSave = Date()
     // Player settings are kept between launches.
     var volume = Prefs.double("volume", 0.7) {
         didSet { applyVolume(); Prefs.set(volume, "volume") }
@@ -68,26 +88,18 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         }
     }
     @ObservationIgnored private var unshuffledUpNext: [Song]?
-    /// Songs added with Play Next, which smooth ordering leaves at the front.
-    @ObservationIgnored private var askedNext: Set<String> = []
-    /// Up Next was dragged into an order by hand: left alone until something new plays.
-    @ObservationIgnored private var handOrdered = false
-    @ObservationIgnored private var reordering: Task<Void, Never>?
     @ObservationIgnored private var settingShuffle = false
     var isMuted = false { didSet { engines.forEach { $0.set("mute", isMuted ? "yes" : "no") } } }
     var repeatMode = RepeatMode(rawValue: Prefs.string("repeat") ?? "") ?? .off {
         didSet { Prefs.set(repeatMode.rawValue, "repeat") }
     }
-    /// Seconds the end of one song overlaps the start of the next (0 = off).
-    var crossfade = Prefs.double("crossfade", 0) { didSet { Prefs.set(crossfade, "crossfade"); replan() } }
-    /// Crossfades planned from the music: quiet ends skipped, songs meeting on a beat.
-    var smartTransitions = Prefs.bool("smartTransitions", false) {
-        didSet {
-            Prefs.set(smartTransitions, "smartTransitions")
-            replan()
-            reorderUpNext()
-        }
+    var transitions = TransitionMode.saved() {
+        didSet { Prefs.set(transitions.rawValue, "transitions"); replan() }
     }
+    /// Seconds the end of one song overlaps the start of the next, in Crossfade.
+    var crossfade = Prefs.double("crossfade", 0) > 0 ? Prefs.double("crossfade", 0) : 5 { didSet { Prefs.set(crossfade, "crossfade"); replan() } }
+    /// Mixes planned from the music: quiet ends skipped, songs meeting on a beat.
+    var smartTransitions: Bool { transitions == .auto }
     /// At the end of the queue, keep going with YouTube Music's radio for the last song.
     var autoplay = Prefs.bool("autoplay", true) { didSet { Prefs.set(autoplay, "autoplay") } }
     /// Fetches the radio; set by the app, which owns the YouTube client.
@@ -109,14 +121,6 @@ enum SleepTimer: String, CaseIterable, Identifiable {
     @ObservationIgnored var reportPlay: ((Song) async -> Void)?
     @ObservationIgnored private var reportedPlay: String?
     var addToHistory = Prefs.bool("addToHistory", true) { didSet { Prefs.set(addToHistory, "addToHistory") } }
-    /// With no crossfade, the next song is loaded ahead and starts the moment this one ends.
-    var gapless = Prefs.bool("gapless", true) { didSet { Prefs.set(gapless, "gapless"); replan() } }
-    var eq = EQPreset(rawValue: Prefs.string("eq") ?? "") ?? .flat {
-        didSet {
-            Prefs.set(eq.rawValue, "eq")
-            engines.forEach { $0.preset = eq.filter }
-        }
-    }
     /// Turn loud tracks down the way YouTube Music does (on by default).
     var matchLoudness = Prefs.bool("matchLoudness", true) {
         didSet {
@@ -184,27 +188,9 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         }
     }
 
-    /// The current song as your Discord status.
-    var discordPresence = Prefs.bool("discordPresence", true) {
-        didSet {
-            Prefs.set(discordPresence, "discordPresence")
-            if discordPresence { publishNowPlaying() } else { discord.clear() }
-        }
-    }
-    @ObservationIgnored private let discord = DiscordPresence()
-
-    /// Fade the volume on pause, resume and skips instead of cutting (your smooth-transitions plugin).
-    var smoothTransitions = Prefs.bool("smoothTransitions", true) {
-        didSet { Prefs.set(smoothTransitions, "smoothTransitions") }
-    }
-
     /// Two mpv instances only while crossfading: the next song starts on the other one
     /// and that one carries on. The second is made the first time it's needed.
-    @ObservationIgnored private lazy var engines: [MpvEngine] = {
-        let e = MpvEngine()
-        e.preset = eq.filter
-        return [e]
-    }()
+    @ObservationIgnored private lazy var engines = [MpvEngine()]
     private var active = 0
     var engine: MpvEngine { engines[active] }
     /// A smart transition under way: the song being mixed out, when the mix began
@@ -290,7 +276,9 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         return clock.position + max(0, date.timeIntervalSince(clock.at))
     }
     /// Shared with TVServer, so Apple TV requests count against the same YouTube budget.
-    @ObservationIgnored let resolver = StreamResolver()
+    @ObservationIgnored let resolver: StreamResolver
+    /// False in tests: no saved session, media keys or network watching.
+    @ObservationIgnored private let isLive: Bool
     @ObservationIgnored private var nowPlaying: NowPlayingCenter?
     @ObservationIgnored private var loadToken = 0
     @ObservationIgnored private var settingVideoForNewQueue = false
@@ -303,10 +291,14 @@ enum SleepTimer: String, CaseIterable, Identifiable {
     /// mpv's duration once known; Home items arrive without one.
     var length: TimeInterval { duration > 0 ? duration : (current?.duration ?? 0) }
 
-    init() {
+    init(resolver: StreamResolver = StreamResolver(), isLive: Bool = true) {
+        self.resolver = resolver
+        self.isLive = isLive
         wire(engines[0])
         applyVolume()
+        guard isLive else { return }
         restoreSession()
+        watchNetworkAndSleep()
         nowPlaying = NowPlayingCenter(player: self)
         publishNowPlaying()
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
@@ -343,6 +335,9 @@ enum SleepTimer: String, CaseIterable, Identifiable {
             guard let self, e === self.engine, !self.awaitingFile else { return }
             self.livePosition = t
             guard !self.isLoading else { return }
+            if t > self.loadedFrom + 3 { self.recovery = PlaybackRecovery() }
+            // Now and then, so a crash or a power cut doesn't lose your place either.
+            if Date().timeIntervalSince(self.lastSessionSave) > 30 { self.saveSession() }
             // mpv reports dozens of times a second; every change redraws whatever shows
             // the time. A quarter second is as smooth to the eye and far cheaper.
             if abs(t - self.position) >= 0.25 { self.position = t }
@@ -356,9 +351,8 @@ enum SleepTimer: String, CaseIterable, Identifiable {
                 self.fadeInWhenPlaying = false
                 self.fadeLevel = 0
                 self.applyFade()
-                if self.crossfading { self.fadeOutOutgoing(over: self.fadeSeconds) }
-                self.fade(to: 1, over: self.crossfading ? self.fadeSeconds : 0.4, always: self.crossfading,
-                          equalPower: self.crossfading)
+                self.fadeOutOutgoing(over: self.fadeSeconds)
+                self.fade(to: 1, over: self.fadeSeconds)
                 self.crossfading = false
             }
             self.planTransitionIfDue(at: t)
@@ -381,16 +375,133 @@ enum SleepTimer: String, CaseIterable, Identifiable {
             self.isPlaying = !paused
             self.publishNowPlaying()
         }
+        e.onBuffering = { [weak self, unowned e] on in
+            guard let self, e === self.engine, !self.isLoading else { return }
+            self.setBuffering(on)
+        }
         e.onEnded = { [weak self, unowned e] in
-            guard let self, e === self.engine else { return }
+            // While another song loads, this is the old one running out under it.
+            guard let self, e === self.engine, !self.isLoading else { return }
+            // A dropped connection looks like the end of the song to mpv.
+            if self.length > 0, self.livePosition < self.length - 15 {
+                return self.playbackFailed("ended early at \(Int(self.livePosition)) of \(Int(self.length)) s")
+            }
             self.trackEnded()
         }
         e.onError = { [weak self, unowned e] message in
             guard let self else { return }
-            if e !== self.engine { TransitionStore.log.error("next song failed to load: \(message, privacy: .public)") }
-            guard e === self.engine else { return }
-            self.lastError = "Playback failed: \(message)"
-            self.isPlaying = false
+            if e !== self.engine {
+                // Loaded again, with a new link, when its turn comes.
+                if e === self.prepared?.engine, let song = self.nextSong {
+                    self.logFailure("\(song.id) preload: \(message)")
+                    Task { [resolver = self.resolver] in await resolver.forget(song.id) }
+                }
+                return
+            }
+            guard !self.isLoading else { return }
+            self.playbackFailed(message)
+        }
+    }
+
+    // MARK: Recovery
+
+    /// The current song wouldn't load or stopped by itself. `isFinal`: trying again,
+    /// or trying another song, can't help.
+    private func playbackFailed(_ message: String, isFinal: Bool = false) {
+        guard let song = current else { return }
+        logFailure("\(song.id) at \(Int(position)) s: \(message)")
+        finishCrossfade()
+        crossfading = false
+        setBuffering(false)
+        if !isOnline {
+            let wasPlaying = isPlaying
+            stopPlaying(showing: wasPlaying ? "No internet. Your music carries on when it's back." : "No internet")
+            if wasPlaying { offlineSince = Date() }
+            return
+        }
+        if isFinal { return stopPlaying(showing: message) }
+        switch recovery.failed(index: index, id: song.id) {
+        case .retry:
+            load(at: position, autoplay: isPlaying, recovering: true)
+        case .skip:
+            // Not while paused, on repeat-one or at the end: there it just says what's wrong.
+            let next = index + 1 < queue.count ? index + 1 : repeatMode == .all ? 0 : nil
+            guard isPlaying, repeatMode != .one, let next, next != index else { fallthrough }
+            notice?("Skipped \(song.title): it wouldn't play")
+            skipForward = true
+            index = next
+            load(recovering: true, freshLink: false)
+        case .stop:
+            // Back to the first song that failed, so Play starts where the trouble began.
+            if let first = recovery.first, queue.indices.contains(first.index), queue[first.index].id == first.id {
+                if first.index != index { position = 0 }
+                index = first.index
+            }
+            recovery = PlaybackRecovery()
+            stopPlaying(showing: "Couldn't play: \(message)")
+        }
+    }
+
+    private func logFailure(_ line: String) {
+        if isLive { PlaybackLog.write(line) }
+    }
+
+    private func stopPlaying(showing message: String) {
+        loadToken += 1
+        engine.stop()
+        isLoading = false
+        isPlaying = false
+        lastError = message
+        publishNowPlaying()
+        saveSession()
+    }
+
+    private func setBuffering(_ on: Bool) {
+        isBuffering = on
+        stallCheck?.cancel()
+        stallCheck = nil
+        guard on else { return }
+        let token = loadToken
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.isBuffering, self.isPlaying, token == self.loadToken else { return }
+            self.playbackFailed("stalled for 20 s")
+        }
+        stallCheck = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: work)
+    }
+
+    private func watchNetworkAndSleep() {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            DispatchQueue.main.async { self?.networkChanged(online: path.status == .satisfied) }
+        }
+        monitor.start(queue: .global(qos: .utility))
+        network = monitor
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.checkAfterWake()
+        }
+    }
+
+    func networkChanged(online: Bool) {
+        isOnline = online
+        guard online, let since = offlineSince else { return }
+        offlineSince = nil
+        // Not hours later: music shouldn't start by itself the next morning.
+        guard Date().timeIntervalSince(since) < 10 * 60 else {
+            lastError = "The internet went away. Press Play to carry on."
+            return
+        }
+        load(at: position, recovering: true)
+    }
+
+    /// Links and sound outputs don't always survive sleep: if the song isn't moving a
+    /// while after waking, it's loaded again.
+    private func checkAfterWake() {
+        guard isPlaying, !isLoading else { return }
+        let before = livePosition, token = loadToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            guard let self, self.isPlaying, !self.isLoading, token == self.loadToken, self.livePosition == before else { return }
+            self.playbackFailed("silent after waking")
         }
     }
 
@@ -432,10 +543,9 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Next songs are loaded ahead for smart transitions, and for gapless playback
-    /// when there's no crossfade. Not when the sleep timer stops at the song's end.
+    /// Next songs are loaded ahead for Auto and Gapless. Not when the sleep timer stops at the song's end.
     private var plansTransitions: Bool {
-        (smartTransitions || (gapless && crossfade == 0)) && sleepTimer != .endOfSong
+        (transitions == .auto || transitions == .gapless) && sleepTimer != .endOfSong
     }
 
     /// Settings changed: forget the plan for the next song and make a new one.
@@ -448,7 +558,7 @@ enum SleepTimer: String, CaseIterable, Identifiable {
     /// Near the end of a song, starts the next one on the other engine and lets
     /// this one fade out underneath it. Not for videos, repeat-one, or short songs.
     private func startCrossfadeIfDue(at t: TimeInterval) {
-        guard crossfade > 0 || plansTransitions, sleepTimer != .endOfSong, outgoing == nil, isPlaying, !videoMode, repeatMode != .one,
+        guard transitions != .off, sleepTimer != .endOfSong, outgoing == nil, isPlaying, !videoMode, repeatMode != .one,
               index + 1 < queue.count || repeatMode == .all else { return }
         let plan = plansTransitions && transition?.key == transitionKey ? transition?.plan : nil
         if let p = prepared {
@@ -457,11 +567,11 @@ enum SleepTimer: String, CaseIterable, Identifiable {
             if p.key == transitionKey, let plan, t < plan.outAt + 0.5 { return }
             cancelPrepared()
         }
-        // With smart transitions on, the Crossfade setting is unused. A plan that gets
+        // A plan that gets
         // here missed its beat (late, or the next song wasn't ready), so the two won't
         // line up: a short plain fade instead of a long unaligned overlap, and never
         // longer than what's left of this song.
-        var seconds = plan?.fade ?? (smartTransitions ? 5 : crossfade)
+        var seconds = plan?.fade ?? (transitions == .auto ? 5 : transitions == .crossfade ? crossfade : 0)
         if plan != nil, seconds > 0 { seconds = min(seconds, 6, max(0, length - t - 0.3)) }
         guard seconds > 0 || plan != nil else { return }
         guard (plan != nil ? length > seconds + 3 : length > seconds * 2 + 5),
@@ -538,7 +648,6 @@ enum SleepTimer: String, CaseIterable, Identifiable {
     private func otherEngine() -> MpvEngine {
         if engines.count == 1 {
             let second = MpvEngine()
-            second.preset = eq.filter
             wire(second)
             engines.append(second)
         }
@@ -641,6 +750,8 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         needsLoad = false
         isLoading = false
         isPlaying = true
+        setBuffering(false)
+        loadedFrom = plan.inAt
         awaitingFile = false
         fadeInWhenPlaying = false
         advancingNaturally = false
@@ -666,10 +777,10 @@ enum SleepTimer: String, CaseIterable, Identifiable {
             // middle of the mix, then the old song fades out.
             fadeLevel = 0
             applyVolume()
-            fade(to: 1, over: seconds * TransitionPlan.overlapFadeIn, always: true, equalPower: true)
+            fade(to: 1, over: seconds * TransitionPlan.overlapFadeIn)
             fadeOutOutgoing(over: seconds, hold: TransitionPlan.overlapFadeStart)
         case .smoothCrossfade:
-            fade(to: 1, over: seconds, always: true, equalPower: true)
+            fade(to: 1, over: seconds)
             fadeOutOutgoing(over: totalOut)
         }
         // EQ & Filter automation matching Spotify Auto:
@@ -758,15 +869,17 @@ enum SleepTimer: String, CaseIterable, Identifiable {
     private struct Session: Codable {
         let queue: [Song]
         let index: Int
+        var position: TimeInterval?
     }
 
-    /// The queue and song, so the next launch picks up here (paused, from the start).
+    /// The queue, song and place in it, so the next launch picks up here (paused).
     private func saveSession(now: Bool = false) {
-        guard current != nil, !Demo.isOn else { return }
+        guard isLive, current != nil, !Demo.isOn else { return }
+        lastSessionSave = Date()
         // A long queue is cut to the part around the current song.
         let start = max(0, index - 50)
         let end = min(queue.count, index + 500)
-        DiskCache.save(Session(queue: Array(queue[start..<end]), index: index - start), "session", now: now)
+        DiskCache.save(Session(queue: Array(queue[start..<end]), index: index - start, position: position), "session", now: now)
     }
 
     private func restoreSession() {
@@ -782,6 +895,8 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         index = s.index
         // Comes back as the song, not the video: an unloaded video showed as a black box.
         duration = s.queue[s.index].duration
+        // Within its last seconds, or past them, it starts over.
+        if let at = s.position, at < duration - 10 { position = at }
         needsLoad = true
     }
 
@@ -949,7 +1064,6 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         // behind songs you hovered; the third goes in the background line.
         await resolver.prepare(upNext.prefix(2).map(\.id), video: video, maxHeight: height)
         await resolver.prefetch(upNext.dropFirst(2).prefix(1).map(\.id), video: video, maxHeight: height)
-        reorderUpNext()
     }
 
     /// A song's tempo, listening to it if it hasn't been heard before.
@@ -957,7 +1071,7 @@ enum SleepTimer: String, CaseIterable, Identifiable {
 
     private static func tempo(of song: Song, resolver: StreamResolver) async -> Double? {
         await TransitionStore.tempo(of: song.id) { id in
-            guard let streams = try? await resolver.resolve(id, video: false) else { return nil }
+            guard let streams = try? await resolver.resolveInBackground(id) else { return nil }
             return (streams.audio, streams.availableAt)
         }
     }
@@ -973,34 +1087,14 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         }
     }
 
-    /// With smart transitions on, puts the next songs in an order whose tempos flow.
-    /// Only the queue changes, never a saved playlist. A dozen at a time: each song
-    /// not heard before has to be listened to first.
-    private func reorderUpNext() {
-        reordering?.cancel()
-        guard smartTransitions, !handOrdered, !videoMode, repeatMode != .one, let playing = current else { return }
-        let songs = Array(upNext.drop { askedNext.contains($0.id) }.prefix(12))
-        guard songs.count > 1 else { return }
-        reordering = Task { @MainActor [weak self, resolver] in
-            var tempos: [Double?] = []
-            for song in [playing] + songs {
-                let bpm = await Self.tempo(of: song, resolver: resolver)
-                if Task.isCancelled { return }
-                tempos.append(bpm)
-            }
-            // Not once the next song is loading or mixing in, or if the queue moved on.
-            guard let self, self.smartTransitions, !self.handOrdered, self.current?.id == playing.id,
-                  self.prepared == nil, self.outgoing == nil,
-                  let start = self.queue.indices.dropFirst(self.index + 1).first(where: { !self.askedNext.contains(self.queue[$0].id) }),
-                  self.queue.dropFirst(start).prefix(songs.count).map(\.id) == songs.map(\.id) else { return }
-            let order = smoothOrder(from: tempos[0], tempos: Array(tempos.dropFirst()))
-            guard order != Array(songs.indices) else { return }
-            self.queue.replaceSubrange(start..<(start + songs.count), with: order.map { songs[$0] })
-        }
-    }
-
-    private func load(at start: TimeInterval = 0, autoplay: Bool = true, followLive: Bool = false) {
+    /// `recovering`: after a failure, which keeps counting them. The song's links are
+    /// fetched anew unless `freshLink` is false (a skip, to a song that hasn't failed).
+    private func load(at start: TimeInterval = 0, autoplay: Bool = true, followLive: Bool = false,
+                      recovering: Bool = false, freshLink: Bool = true) {
         cancelPrepared()
+        if !recovering { recovery = PlaybackRecovery() }
+        offlineSince = nil
+        setBuffering(false)
         if !followLive {
             mixTimers.forEach { $0.invalidate() }
             mixTimers = []
@@ -1021,12 +1115,13 @@ enum SleepTimer: String, CaseIterable, Identifiable {
             settingVideoForNewQueue = false
         }
         needsLoad = false
-        let fadeIn = crossfading || (smoothTransitions && !advancingNaturally)
+        let fadeIn = crossfading
         advancingNaturally = false
         isLoading = true
         pendingSeek = nil
         isPlaying = autoplay
         position = start
+        loadedFrom = start
         duration = song.duration
         lastError = nil
         publishNowPlaying()
@@ -1035,17 +1130,11 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
+                if recovering, freshLink { await self.resolver.forget(song.id) }
                 let streams = try await self.resolver.resolve(song.id, video: video, maxHeight: height)
                 let wait = streams.availableAt.timeIntervalSinceNow + 0.2
                 if wait > 0 { try await Task.sleep(for: .seconds(wait)) }
                 guard token == self.loadToken else { return }
-                // The previous track kept playing while this one resolved; fade it out
-                // only now that the new one is ready.
-                if self.smoothTransitions, self.fadeLevel > 0.05 {
-                    self.fade(to: 0, over: 0.2)
-                    try await Task.sleep(for: .milliseconds(220))
-                    guard token == self.loadToken else { return }
-                }
                 self.currentGain = streams.gainDb
                 self.fadeTimer?.invalidate()
                 self.fadeLevel = fadeIn ? 0 : 1
@@ -1060,6 +1149,8 @@ enum SleepTimer: String, CaseIterable, Identifiable {
                 self.awaitingFile = true
                 let begin = followLive ? self.livePosition + 0.2 : start
                 self.position = begin
+                self.livePosition = begin
+                self.loadedFrom = begin
                 if !followLive { self.engine.resetTransition() }
                 self.engine.load(audio: streams.audio, video: streams.video, start: begin, paused: !self.isPlaying,
                                  gainDb: self.matchLoudness ? streams.gainDb : 0)
@@ -1067,15 +1158,11 @@ enum SleepTimer: String, CaseIterable, Identifiable {
                 await self.afterTrackStarted(video: video, height: height)
             } catch {
                 guard token == self.loadToken else { return }
-                self.crossfading = false
-                self.fade(to: 0, over: 0.2) { [weak self] in self?.engine.set("pause", "yes") }
-                self.isLoading = false
-                self.isPlaying = false
                 let message = error.localizedDescription
                 // YouTube's answer when it decides there were too many requests from here.
-                self.lastError = message.contains("not a bot")
+                self.playbackFailed(message.contains("not a bot")
                     ? "YouTube is asking to confirm you're not a bot. Try again in a while."
-                    : message
+                    : message, isFinal: (error as? StreamResolver.Failure)?.isFinal == true)
             }
         }
     }
@@ -1096,9 +1183,12 @@ enum SleepTimer: String, CaseIterable, Identifiable {
                 self.engine.addVideo(video)
             } catch {
                 guard token == self.loadToken else { return }
-                self.lastError = error.localizedDescription.contains("not a bot")
-                    ? "YouTube is asking to confirm you're not a bot. Try again in a while."
-                    : error.localizedDescription
+                // The song itself is still playing: back to its cover, and say why.
+                self.logFailure("\(song.id) video: \(error.localizedDescription)")
+                self.settingVideoForNewQueue = true
+                self.videoMode = false
+                self.settingVideoForNewQueue = false
+                self.notice?("Couldn't load the video")
             }
         }
     }
@@ -1117,8 +1207,6 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         var first = list.firstIndex(of: song) ?? 0
         endMood()
         unshuffledUpNext = nil
-        askedNext = []
-        handOrdered = false
         if shuffle {
             let rest = list.enumerated().filter { $0.offset != first }.map(\.element)
             unshuffledUpNext = rest
@@ -1161,21 +1249,13 @@ enum SleepTimer: String, CaseIterable, Identifiable {
             videoMode = prefersVideo
             settingVideoForNewQueue = false
         }
-        if lastError != nil || needsLoad { return load(at: position) }
+        if lastError != nil || needsLoad { return load(at: position, recovering: lastError != nil) }
         finishCrossfade()
         isPlaying.toggle()
+        engine.set("pause", isPlaying ? "no" : "yes")
         if isPlaying {
-            if smoothTransitions {
-                fadeLevel = 0
-                applyVolume()
-            }
-            engine.set("pause", "no")
-            fade(to: 1, over: 0.2)
+            fade(to: 1, over: 0)
         } else {
-            fade(to: 0, over: 0.15) { [weak self] in
-                guard let self, !self.isPlaying else { return }
-                self.engine.set("pause", "yes")
-            }
             saveSession()
         }
         publishNowPlaying()
@@ -1193,6 +1273,8 @@ enum SleepTimer: String, CaseIterable, Identifiable {
             engine.stop()
             isPlaying = false
             position = 0
+            // mpv has nothing left to unpause: Play loads the song again.
+            needsLoad = true
             publishNowPlaying()
             return
         }
@@ -1204,11 +1286,7 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         finishCrossfade()
         crossfading = false
         if position > 3 || index == 0 {
-            // Rewind to the start: fade out, jump, fade back in.
-            fade(to: 0, over: 0.15) { [weak self] in
-                self?.seek(0)
-                self?.fade(to: 1, over: 0.3)
-            }
+            seek(0)
         } else {
             skipForward = false
             index -= 1
@@ -1240,15 +1318,12 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         if repeatMode == .one { load() } else { next() }
     }
 
-    /// Ramps the volume between silent (0) and the slider's level (1), then runs `done`.
-    /// `always`: fade even with smooth transitions off (a crossfade).
-    private func fade(to target: Double, over seconds: Double, always: Bool = false, equalPower: Bool = false,
-                      matched: Bool = false, then done: (() -> Void)? = nil) {
+    /// Ramps the volume between silent (0) and the slider's level (1).
+    private func fade(to target: Double, over seconds: Double) {
         fadeTimer?.invalidate()
-        guard smoothTransitions || always, seconds > 0 else {
+        guard seconds > 0 else {
             fadeLevel = target
             applyVolume()
-            done?()
             return
         }
         let from = fadeLevel
@@ -1256,20 +1331,14 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
             guard let self else { return timer.invalidate() }
             let progress = min(1, Date().timeIntervalSince(began) / seconds)
-            let shaped: Double
-            if matched || equalPower {
-                // Eased at both ends: plain sin rises steeply at the start, and the
-                // new song jumps in.
-                shaped = sin(smoothstep(progress) * .pi / 2)
-            } else {
-                shaped = progress
-            }
+            // Eased at both ends: plain sin rises steeply at the start, and the new song
+            // jumps in.
+            let shaped = sin(smoothstep(progress) * .pi / 2)
             self.fadeLevel = from + (target - from) * shaped
             self.applyVolume()
             if progress >= 1 {
                 timer.invalidate()
                 self.fadeTimer = nil
-                done?()
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -1296,7 +1365,6 @@ enum SleepTimer: String, CaseIterable, Identifiable {
 
     func playNext(_ songs: [Song]) {
         guard current != nil else { return playAll(songs) }
-        askedNext.formUnion(songs.map(\.id))
         queue.insert(contentsOf: songs, at: index + 1)
     }
 
@@ -1308,7 +1376,6 @@ enum SleepTimer: String, CaseIterable, Identifiable {
     func moveUpNext(from source: IndexSet, to destination: Int) {
         var up = upNext
         up.move(fromOffsets: source, toOffset: destination)
-        handOrdered = true
         queue = Array(queue[...index]) + up
     }
 
@@ -1354,10 +1421,6 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         nowPlaying?.mixBegan = mix?.began
         nowPlaying?.mixSeconds = mix?.seconds ?? 0
         nowPlaying?.update(song: current, position: position, duration: length, playing: isPlaying)
-        // A restored song that hasn't been played yet isn't something you're listening to.
-        if discordPresence, !needsLoad, !Demo.isOn {
-            discord.update(song: current, position: position, duration: length, playing: isPlaying)
-        }
     }
 }
 

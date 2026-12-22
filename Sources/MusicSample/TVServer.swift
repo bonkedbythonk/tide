@@ -169,8 +169,9 @@ import Network
         case "video":
             return await audio(arg, range: headers["range"], resolver: player.resolver, video: true)
         case "settings":
-            return .json(TVProtocol.Settings(smart: player.smartTransitions, smooth: player.smoothTransitions,
-                                             crossfade: player.crossfade, gapless: player.gapless,
+            return .json(TVProtocol.Settings(smart: player.smartTransitions, smooth: false,
+                                             crossfade: player.transitions == .crossfade ? player.crossfade : 0,
+                                             gapless: player.transitions == .gapless,
                                              matchLoudness: player.matchLoudness))
         case "gain":
             return .json((try? await player.resolver.resolve(arg, video: false, aac: true))?.gainDb ?? 0)
@@ -234,7 +235,7 @@ actor TVAudioFiles {
 
     private let directory: URL = {
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("MusicApp/tv", isDirectory: true)
+            .appendingPathComponent("\(AppFiles.folder)/tv", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }()
@@ -267,7 +268,10 @@ actor TVAudioFiles {
                 for (url, part) in zip(sources, parts) {
                     group.addTask { try await Self.download(url, to: part) }
                 }
-                try await group.waitForAll()
+                do { try await group.waitForAll() } catch {
+                    await resolver.forget(videoId)
+                    throw error
+                }
             }
             try Self.flatten(parts, to: out)
             parts.forEach { try? FileManager.default.removeItem(at: $0) }

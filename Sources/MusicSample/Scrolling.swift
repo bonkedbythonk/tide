@@ -162,7 +162,7 @@ final class ImageDecodeCache: @unchecked Sendable {
     private static let session: URLSession = {
         let config = URLSessionConfiguration.default
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("MusicApp/images", isDirectory: true)
+            .appendingPathComponent("\(AppFiles.folder)/images", isDirectory: true)
         if let dir { try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
         config.urlCache = URLCache(memoryCapacity: 50 << 20, diskCapacity: 500 << 20, directory: dir)
         config.requestCachePolicy = .returnCacheDataElseLoad

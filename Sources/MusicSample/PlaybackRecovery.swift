@@ -46,34 +46,3 @@ enum PlaybackLog {
         }
     }
 }
-
-/// Whether Homebrew has a newer yt-dlp (or deno, which it needs): an old one is the
-/// usual reason songs stop playing.
-@MainActor @Observable final class ToolUpdates {
-    private(set) var outdated: [String] = []
-    var command: String { "brew upgrade " + outdated.joined(separator: " ") }
-
-    func check() async {
-        outdated = await Task.detached(priority: .utility) { Self.ask() }.value
-    }
-
-    nonisolated private static func ask() -> [String] {
-        let brew = URL(fileURLWithPath: "/opt/homebrew/bin/brew")
-        guard FileManager.default.isExecutableFile(atPath: brew.path) else { return [] }
-        let process = Process()
-        process.executableURL = brew
-        process.arguments = ["outdated", "--quiet", "yt-dlp", "deno"]
-        let out = Pipe()
-        process.standardOutput = out
-        process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return [] }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        return parse(String(decoding: data, as: UTF8.self))
-    }
-
-    nonisolated static func parse(_ output: String) -> [String] {
-        let lines = output.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-        return ["yt-dlp", "deno"].filter(lines.contains)
-    }
-}

@@ -473,6 +473,10 @@ struct TransitionSettings: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             Text(player.transitions.explanation).font(.caption).foregroundStyle(.secondary)
+            if player.transitions == .auto, AudioClip.ffmpeg == nil {
+                Text("ffmpeg isn't installed, so songs crossfade for now. With Homebrew: brew install ffmpeg")
+                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            }
         }
         if player.transitions == .crossfade {
             LabeledContent("Crossfade") {

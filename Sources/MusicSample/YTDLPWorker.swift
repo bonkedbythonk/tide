@@ -12,7 +12,7 @@ actor YTDLPWorker {
         let availableAt: Double
     }
 
-    private static let python = "/opt/homebrew/opt/yt-dlp/libexec/bin/python3"
+    private static let python = Tool.homebrew?.appendingPathComponent("opt/yt-dlp/libexec/bin/python3")
 
     private var process: Process?
     private var input: FileHandle?
@@ -50,7 +50,7 @@ actor YTDLPWorker {
 
     private func ensureRunning() -> Bool {
         if process?.isRunning == true { return true }
-        guard FileManager.default.isExecutableFile(atPath: Self.python) else { return false }
+        guard let python = Self.python, FileManager.default.isExecutableFile(atPath: python.path) else { return false }
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(AppFiles.folder, isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -58,10 +58,10 @@ actor YTDLPWorker {
         guard (try? Self.script.write(to: scriptURL, atomically: true, encoding: .utf8)) != nil else { return false }
 
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: Self.python)
+        p.executableURL = python
         p.arguments = [scriptURL.path]
         var env = ProcessInfo.processInfo.environment
-        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"  // deno, for YouTube's JS challenge
+        env["PATH"] = Tool.searchPath  // deno, for YouTube's JS challenge
         p.environment = env
         let stdin = Pipe()
         let stdout = Pipe()

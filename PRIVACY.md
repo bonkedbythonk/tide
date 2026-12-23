@@ -13,7 +13,8 @@ literals in `Sources/MusicSample/`, or are the ones yt-dlp contacts.
 | YouTube and its media servers (`www.youtube.com`, `*.googlevideo.com`), through yt-dlp | Playing a song, and fetching the next few songs ahead of time | Your IP, your account and the songs played |
 | Cover art hosts (`*.googleusercontent.com`, `i.ytimg.com`) | Showing covers | Your IP and the images loaded |
 | LRCLIB (`lrclib.net`) | Showing lyrics | Your IP and the song's title, artist, album and length |
-| Homebrew (`formulae.brew.sh`), through `brew outdated` | At launch and once a day, to see whether yt-dlp or deno has an update | Your IP |
+| GitHub (`github.com`, `release-assets.githubusercontent.com`) | Setting up the player, then at launch and once a day to keep yt-dlp and deno up to date. Not for ones you have from Homebrew | Your IP |
+| Homebrew (`formulae.brew.sh`), through `brew outdated` | Only with yt-dlp or deno from Homebrew: at launch and once a day, to see whether there is an update | Your IP |
 | Pinterest (`www.pinterest.com`, `i.pinimg.com`) | Only when signed in to Pinterest in Settings: signing in, then on launch and every 6 hours | Your IP, your Pinterest account and the boards Pinstill follows |
 
 ## What stays on your machine
@@ -23,6 +24,8 @@ literals in `Sources/MusicSample/`, or are the ones yt-dlp contacts.
 - `~/Library/Application Support/MusicApp/cache/`: your library, pages, lyrics
   and loudness values, so the app opens instantly, your last queue and
   position, and `playback.log`, the songs that failed to play. Safe to delete.
+- `~/Library/Application Support/MusicApp/tools/`: yt-dlp and deno, when Tide
+  downloaded them. Safe to delete; Tide asks to download them again.
 - `~/Library/Caches/MusicApp/images/`: downloaded cover art.
 - Settings, in the app's preferences.
 - With a Pinstill wallpaper, Tide reads Pinstill's settings to find your

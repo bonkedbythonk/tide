@@ -1,19 +1,46 @@
 import SwiftUI
 import WebKit
 
-struct SignedOutView: View {
+/// What Tide needs before it can play: its player and your sign-in. Shown in place of
+/// the pages until both are there, so also when you sign out or a tool goes missing.
+struct SetupView: View {
     @Environment(Library.self) private var library
+    @Environment(ToolStore.self) private var tools
     @State private var signingIn = false
 
+    private var signedIn: Bool { library.state != .signedOut }
+
     var body: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "music.note.house").font(.system(size: 44)).foregroundStyle(Color.accentColor)
-            Text("Sign in to YouTube Music").font(.title.bold())
-            Text("Your Home, playlists, liked songs and albums load from your account.")
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Set up Tide").font(.system(size: 30, weight: .bold))
+            Text("Two things and you're listening.")
                 .foregroundStyle(.secondary)
-            Button("Sign In with Google") { signingIn = true }
-                .buttonStyle(PillButtonStyle(prominent: true))
+                .padding(.top, 4)
+                .padding(.bottom, 24)
+            Divider()
+            playerRow
+            Divider()
+            SetupRow(symbol: "person.crop.circle", title: "YouTube Music account", done: signedIn,
+                     detail: signedIn ? "Signed in" : "You sign in on Google's own page. Your sign-in stays on this Mac.") {
+                if !signedIn {
+                    Button("Sign In") { signingIn = true }
+                        .buttonStyle(PillButtonStyle(prominent: tools.state == .ready))
+                }
+            }
+            Divider()
+            SetupRow(symbol: "sparkles", title: "Automatic mixes", done: AudioClip.ffmpeg != nil,
+                     detail: AudioClip.ffmpeg != nil ? "ffmpeg found. Choose Auto under Transitions in Settings."
+                                                     : "Optional, and needs ffmpeg. See Transitions in Settings.") {
+                if AudioClip.ffmpeg == nil { Text("Later").foregroundStyle(.secondary) }
+            }
+            Divider()
+            Text("Tide is an unofficial app, not made by Google or YouTube.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.top, 16)
         }
+        .frame(maxWidth: 520)
+        .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .sheet(isPresented: $signingIn) {
             SignInSheet {
@@ -21,6 +48,50 @@ struct SignedOutView: View {
                 Task { await library.start() }
             }
         }
+    }
+
+    @ViewBuilder private var playerRow: some View {
+        switch tools.state {
+        case .ready:
+            SetupRow(symbol: "play.circle", title: "Player", done: true, detail: "Ready") {}
+        case .missing:
+            SetupRow(symbol: "play.circle", title: "Player",
+                     detail: "Tide plays through yt-dlp and deno. It gets both from their official GitHub pages, about 95 MB.") {
+                Button("Download") { Task { await tools.install() } }.buttonStyle(PillButtonStyle(prominent: true))
+            }
+        case .installing(let part):
+            SetupRow(symbol: "play.circle", title: "Player", detail: part < 1 ? "Downloading…" : "Checking…") {
+                ProgressView(value: part).frame(width: 120)
+            }
+        case .failed(let reason):
+            SetupRow(symbol: "exclamationmark.triangle", title: "Player", detail: reason) {
+                Button("Try Again") { Task { await tools.install() } }.buttonStyle(PillButtonStyle(prominent: true))
+            }
+        }
+    }
+}
+
+private struct SetupRow<Action: View>: View {
+    let symbol: String
+    let title: String
+    var done = false
+    let detail: String
+    @ViewBuilder let action: Action
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: done ? "checkmark.circle.fill" : symbol)
+                .font(.title2)
+                .foregroundStyle(done ? Color.green : Color.secondary)
+                .frame(width: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.headline)
+                Text(detail).font(.callout).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 16)
+            action
+        }
+        .padding(.vertical, 16)
     }
 }
 

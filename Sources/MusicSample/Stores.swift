@@ -245,6 +245,8 @@ enum SleepTimer: String, CaseIterable, Identifiable {
     @ObservationIgnored private var radioSeed: String?
     @ObservationIgnored private var fadeLevel = 1.0
     @ObservationIgnored private var fadeTimer: Timer?
+    /// Fading out before Previous jumps back to the start of the song.
+    @ObservationIgnored private var rewinding = false
     /// The track ended by itself; the next one starts at full volume, no fade-in.
     @ObservationIgnored private var advancingNaturally = false
     /// The new track fades in once mpv reports it actually playing: mpv may set up a
@@ -351,8 +353,8 @@ enum SleepTimer: String, CaseIterable, Identifiable {
                 self.fadeInWhenPlaying = false
                 self.fadeLevel = 0
                 self.applyFade()
-                self.fadeOutOutgoing(over: self.fadeSeconds)
-                self.fade(to: 1, over: self.fadeSeconds)
+                if self.crossfading { self.fadeOutOutgoing(over: self.fadeSeconds) }
+                self.fade(to: 1, over: self.crossfading ? self.fadeSeconds : 0.4)
                 self.crossfading = false
             }
             self.planTransitionIfDue(at: t)
@@ -370,8 +372,10 @@ enum SleepTimer: String, CaseIterable, Identifiable {
             self.publishNowPlaying()
         }
         e.onPause = { [weak self, unowned e] paused in
-            // mpv reports "not paused" while idle; a restored song isn't loaded yet.
-            guard let self, e === self.engine, !self.isLoading, !self.needsLoad, self.current != nil else { return }
+            // mpv reports "not paused" while idle: a restored song isn't loaded yet, and
+            // after an error nothing is.
+            guard let self, e === self.engine, !self.isLoading, !self.needsLoad, self.lastError == nil,
+                  self.current != nil else { return }
             self.isPlaying = !paused
             self.publishNowPlaying()
         }
@@ -1115,7 +1119,10 @@ enum SleepTimer: String, CaseIterable, Identifiable {
             settingVideoForNewQueue = false
         }
         needsLoad = false
-        let fadeIn = crossfading
+        rewinding = false
+        // Picking another song fades this one out and the new one in, instead of cutting.
+        let fadeIn = crossfading || !advancingNaturally
+        let fadeOut = isPlaying && lastError == nil && !advancingNaturally && !recovering
         advancingNaturally = false
         isLoading = true
         pendingSeek = nil
@@ -1135,6 +1142,12 @@ enum SleepTimer: String, CaseIterable, Identifiable {
                 let wait = streams.availableAt.timeIntervalSinceNow + 0.2
                 if wait > 0 { try await Task.sleep(for: .seconds(wait)) }
                 guard token == self.loadToken else { return }
+                // The song before kept playing until this one was ready.
+                if fadeOut, self.fadeLevel > 0.05 {
+                    self.fade(to: 0, over: 0.2)
+                    try await Task.sleep(for: .milliseconds(220))
+                    guard token == self.loadToken else { return }
+                }
                 self.currentGain = streams.gainDb
                 self.fadeTimer?.invalidate()
                 self.fadeLevel = fadeIn ? 0 : 1
@@ -1251,11 +1264,16 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         }
         if lastError != nil || needsLoad { return load(at: position, recovering: lastError != nil) }
         finishCrossfade()
+        if rewinding { seek(0) }
         isPlaying.toggle()
-        engine.set("pause", isPlaying ? "no" : "yes")
         if isPlaying {
-            fade(to: 1, over: 0)
+            engine.set("pause", "no")
+            fade(to: 1, over: 0.2)
         } else {
+            fade(to: 0, over: 0.15) { [weak self] in
+                guard let self, !self.isPlaying else { return }
+                self.engine.set("pause", "yes")
+            }
             saveSession()
         }
         publishNowPlaying()
@@ -1285,9 +1303,15 @@ enum SleepTimer: String, CaseIterable, Identifiable {
         guard !queue.isEmpty else { return }
         finishCrossfade()
         crossfading = false
-        if position > 3 || index == 0 {
-            seek(0)
-        } else {
+        if !rewinding, position > 3 || index == 0 {
+            guard isPlaying else { return seek(0) }
+            rewinding = true
+            fade(to: 0, over: 0.15) { [weak self] in
+                guard let self, self.rewinding else { return }
+                self.seek(0)
+                self.fade(to: 1, over: 0.3)
+            }
+        } else if index > 0 {
             skipForward = false
             index -= 1
             load()
@@ -1319,11 +1343,12 @@ enum SleepTimer: String, CaseIterable, Identifiable {
     }
 
     /// Ramps the volume between silent (0) and the slider's level (1).
-    private func fade(to target: Double, over seconds: Double) {
+    private func fade(to target: Double, over seconds: Double, then done: (() -> Void)? = nil) {
         fadeTimer?.invalidate()
         guard seconds > 0 else {
             fadeLevel = target
             applyVolume()
+            done?()
             return
         }
         let from = fadeLevel
@@ -1339,6 +1364,7 @@ enum SleepTimer: String, CaseIterable, Identifiable {
             if progress >= 1 {
                 timer.invalidate()
                 self.fadeTimer = nil
+                done?()
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -1346,6 +1372,7 @@ enum SleepTimer: String, CaseIterable, Identifiable {
     }
 
     func seek(_ time: TimeInterval) {
+        rewinding = false
         finishCrossfade()
         position = time
         livePosition = time

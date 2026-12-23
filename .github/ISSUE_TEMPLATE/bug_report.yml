@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting. If songs won't play, run `brew upgrade yt-dlp` first; most playback failures are an outdated yt-dlp.
+        Thanks for reporting. If songs won't play, reopen Tide first: it checks for a newer player when it starts.
         Security problems go through [a private advisory](https://github.com/bonkedbythonk/tide/security/advisories/new), not here.
   - type: textarea
     id: what-happened
@@ -25,11 +25,11 @@ body:
     validations:
       required: false
   - type: input
-    id: commit
+    id: version
     attributes:
-      label: Tide commit
-      description: Run `git rev-parse --short HEAD` in your clone.
-      placeholder: "8b86e2b"
+      label: Tide version
+      description: Tide > About Tide in the menu bar, or the commit if you built it yourself.
+      placeholder: "0.6.0"
     validations:
       required: true
   - type: input
@@ -39,10 +39,10 @@ body:
       placeholder: "macOS 26.0"
     validations:
       required: true
-  - type: input
-    id: ytdlp-version
+  - type: textarea
+    id: playback-log
     attributes:
-      label: yt-dlp version
-      description: Run `yt-dlp --version`.
+      label: Playback log
+      description: If a song wouldn't play, the last lines of the log in Settings > Help.
     validations:
       required: false

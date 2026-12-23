@@ -23,7 +23,7 @@ actor StreamResolver {
 
         var errorDescription: String? {
             switch self {
-            case .missingTool: "yt-dlp not found. Install it with: brew install yt-dlp"
+            case .missingTool: "Tide's player isn't set up yet"
             case .ytdlp(let message): message
             case .timedOut: "YouTube took too long to answer"
             case .busy: "Waiting before asking YouTube for more songs"
@@ -62,12 +62,6 @@ actor StreamResolver {
 
     /// Your sign-in for yt-dlp (see YTClient.writeCookieFile); nil when signed out.
     nonisolated(unsafe) static var cookieFile: URL?
-
-    private static let searchPath = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
-
-    private static let executable: URL? = searchPath
-        .map { URL(fileURLWithPath: $0).appendingPathComponent("yt-dlp") }
-        .first { FileManager.default.isExecutableFile(atPath: $0.path) }
 
     /// `aac`: formats AVPlayer on Apple TV plays: m4a audio instead of mpv's usual Opus,
     /// and H.264 video instead of VP9 or AV1.
@@ -209,21 +203,21 @@ actor StreamResolver {
                 ? Streams(audio: warm.urls[1], video: first, resolvedAt: .now, availableAt: availableAt)
                 : Streams(audio: first, video: video ? first : nil, resolvedAt: .now, availableAt: availableAt)
         }
-        guard let executable else { throw Failure.missingTool }
+        guard let executable = Tool.ytdlp.executable else { throw Failure.missingTool }
         let process = Process()
         process.executableURL = executable
         process.arguments = (client.map { ["--extractor-args", "youtube:player_client=\($0)"] } ?? [])
             + (cookieFile.map { ["--cookies", $0.path] } ?? []) + [
-            "--no-warnings", "--no-playlist", "-f", format,
+            "--ignore-config", "--no-warnings", "--no-playlist", "-f", format,
             "--print", "%(requested_formats.0.available_at,available_at|0)s",
             "--print", "%(requested_formats.0.url,url)s",
             "--print", "%(requested_formats.1.url|)s",
             page + videoId,
         ]
-        // Apps launched from Finder get a bare PATH; yt-dlp needs deno from Homebrew
-        // for YouTube's JavaScript challenge.
+        // Apps launched from Finder get a bare PATH; yt-dlp needs deno for YouTube's
+        // JavaScript challenge.
         var env = ProcessInfo.processInfo.environment
-        env["PATH"] = searchPath.joined(separator: ":")
+        env["PATH"] = Tool.searchPath
         process.environment = env
         let out = Pipe()
         let err = Pipe()

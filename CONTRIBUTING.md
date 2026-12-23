@@ -6,10 +6,8 @@ useful contributions are clear bug reports and small, focused pull requests.
 ## Reporting a bug
 
 Open an issue with the **Bug report** template. Say what you did, what you
-expected and what happened, plus your macOS version and the commit you built
-from (`git rev-parse --short HEAD`). If playback fails, run `yt-dlp --version`
-and include that too: most playback problems are an outdated yt-dlp, fixed by
-`brew upgrade yt-dlp`.
+expected and what happened, plus your macOS version and Tide version. If
+playback fails, include the end of the playback log (Settings > Help).
 
 Security problems do not go in public issues; use GitHub's
 [private advisory form](https://github.com/bonkedbythonk/tide/security/advisories/new).
@@ -22,14 +20,18 @@ you want solved, not only the solution.
 ## Development setup
 
 Tide is a Swift package: SwiftUI, with libmpv in-process through
-[MPVKit](https://github.com/bonkedbythonk/MPVKit). Songs are resolved by a
-long-running yt-dlp worker on Homebrew's Python.
+[MPVKit](https://github.com/bonkedbythonk/MPVKit). Songs are resolved by
+yt-dlp: a long-running worker on Homebrew's Python when you have it, otherwise
+the official build Tide downloads (`Tools.swift`).
 
 ```bash
 brew install yt-dlp deno
 swift build          # debug build, to check it compiles
 ./run.sh             # release build as Tide Dev.app, opened; it signs in separately
 ./run.sh --install   # the same build as Tide.app in /Applications
+
+# as on a Mac without Homebrew, to try the setup page
+open -n "Tide Dev.app" --args -ignoreHomebrew YES
 ```
 
 You need an Apple silicon Mac on macOS 15 or later and the Xcode command line

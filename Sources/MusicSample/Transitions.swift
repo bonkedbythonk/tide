@@ -851,9 +851,11 @@ enum TransitionPlanner {
 /// Decodes part of a stream to mono samples with ffmpeg (YouTube's Opus audio
 /// isn't something AVFoundation reads). Nil when ffmpeg isn't installed.
 enum AudioClip {
-    static let ffmpeg: URL? = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
-        .map { URL(fileURLWithPath: $0).appendingPathComponent("ffmpeg") }
-        .first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    static var ffmpeg: URL? {
+        guard Tool.homebrew != nil else { return nil }
+        return ["/opt/homebrew/bin", "/usr/local/bin"].map { URL(fileURLWithPath: $0).appendingPathComponent("ffmpeg") }
+            .first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    }
 
     static func decode(_ url: URL, from start: TimeInterval, seconds: TimeInterval) async -> [Float]? {
         guard let ffmpeg else { return nil }

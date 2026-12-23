@@ -11,7 +11,7 @@ struct MusicSampleApp: App {
     @State private var wallpaper = WallpaperStore()
     @State private var tvServer = TVServer()
     @State private var sidebar = SidebarState()
-    @State private var tools = ToolUpdates()
+    @State private var tools = ToolStore()
 
     /// ⌘1–⌘9: the fixed sections, then your playlists in sidebar order.
     private var goTargets: [(String, Route)] {
@@ -106,7 +106,7 @@ struct RootView: View {
     @State private var canvasSize = CGSize.zero
     @Environment(Router.self) private var router
     @Environment(SidebarState.self) private var sidebar
-    @Environment(ToolUpdates.self) private var tools
+    @Environment(ToolStore.self) private var tools
     @State private var swipe = SwipeTracker()
 
     private var content: some View {
@@ -299,8 +299,9 @@ struct RootView: View {
         .task { await library.start() }
         .task {
             guard !Demo.isOn else { return }
+            Tool.allCases.forEach { $0.removeOldVersions() }
             while !Task.isCancelled {
-                await tools.check()
+                await tools.update()
                 if !tools.outdated.isEmpty { library.showToast("Update available: \(tools.outdated.joined(separator: ", ")). See Settings.") }
                 try? await Task.sleep(for: .seconds(24 * 3600))
             }
@@ -325,6 +326,7 @@ struct RootView: View {
 
 struct DetailView: View {
     @Environment(Library.self) private var library
+    @Environment(ToolStore.self) private var tools
     @Environment(Router.self) private var router
 
     var body: some View {
@@ -333,7 +335,9 @@ struct DetailView: View {
             case .starting, .loading:
                 ProgressView("Loading your music…").frame(maxWidth: .infinity, maxHeight: .infinity)
             case .signedOut:
-                SignedOutView()
+                SetupView()
+            case _ where tools.state != .ready && !Demo.isOn:
+                SetupView()
             case .failed(let message):
                 ContentUnavailableView {
                     Label("Couldn't load YouTube Music", systemImage: "exclamationmark.triangle")

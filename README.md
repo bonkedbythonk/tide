@@ -1,65 +1,85 @@
 <div align="center">
-  <img src="Branding/logo.png" alt="Tide" width="140">
+  <img src="Branding/logo.png" alt="Tide" width="120">
   <h1>Tide</h1>
-  <p>A fast, native Mac app for YouTube Music.</p>
+  <p><b>YouTube Music as a real Mac app.</b><br>Unofficial, free and open source.</p>
 
   <p>
-    <img src="https://img.shields.io/github/v/release/bonkedbythonk/tide?style=flat-square&label=latest" alt="Latest Release">
-    <img src="https://img.shields.io/badge/platform-macOS%2015%2B-lightgrey?style=flat-square" alt="Platform">
-    <img src="https://img.shields.io/badge/license-GPLv3-blue?style=flat-square" alt="License">
+    <a href="https://github.com/bonkedbythonk/tide/releases/latest"><b>Download for Mac</b></a>
+    &nbsp;·&nbsp; <a href="#install">Install</a>
+    &nbsp;·&nbsp; <a href="PRIVACY.md">Privacy</a>
   </p>
 
-  <img src="docs/screenshots/home.webp" alt="Tide home screen" width="720">
+  <p>
+    <img src="https://img.shields.io/github/v/release/bonkedbythonk/tide?style=flat-square&label=latest" alt="Latest release">
+    <img src="https://img.shields.io/badge/macOS%2015%2B-Apple%20silicon-lightgrey?style=flat-square" alt="macOS 15 or later, Apple silicon">
+    <img src="https://img.shields.io/badge/license-GPLv3-blue?style=flat-square" alt="GPLv3 license">
+  </p>
+
+  <img src="docs/screenshots/home.webp" alt="Tide's Home page" width="820">
 </div>
 
-## Features
+## What you get
 
-- Your YouTube Music library: Home, Search, Liked Songs, albums, playlists and artist pages.
-- Plays through libmpv: gapless, crossfade or beat-matched mixes, and loudness matching.
-- A song that won't play gets a fresh link, then is skipped; music carries on when the internet is back.
-- Switch between the song and its music video without the audio stopping.
-- Picks up where you left off, and keeps going with similar songs when the queue runs out.
-- Synced lyrics, a command palette (Cmd-K) and keyboard shortcuts for everything (press ?).
-- Wallpapers from your own image, the song's cover, or a [Pinstill](https://github.com/bonkedbythonk/pinstill) board, matched to each song's colours.
-
-## Screenshots
+- **Your library.** Home, Search, Liked Songs, albums, playlists and artists, from your own YouTube Music account.
+- **Songs that flow.** Gapless, crossfade, or Auto, which mixes songs on the beat. Loudness is matched between songs.
+- **Lyrics and video.** Synced lyrics, and a switch between the song and its music video while it plays.
+- **Music that keeps going.** A song that won't play is retried, then skipped. Tide picks up where you left off and carries on with similar songs when the queue runs out.
+- **Made for the keyboard.** Cmd-K finds anything; press ? for every shortcut.
+- **Your look.** A wallpaper from your own image, the song's cover, or a [Pinstill](https://github.com/bonkedbythonk/pinstill) board, matched to each song's colours.
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/playlist.webp" alt="A playlist" width="440"></td>
     <td><img src="docs/screenshots/nowplaying.webp" alt="Now Playing with synced lyrics" width="440"></td>
+    <td><img src="docs/screenshots/playlist.webp" alt="A playlist" width="440"></td>
   </tr>
 </table>
 
-<img src="docs/screenshots/settings.webp" alt="Settings" width="440">
-
-The screenshots use made-up songs and covers (`Scripts/demo.sh`).
+<sub>The screenshots use made-up songs and covers.</sub>
 
 ## Install
 
-**Mac** (Apple silicon, macOS 15 or later). Paste into Terminal:
+You need a Mac with Apple silicon and macOS 15 or later. Paste this into Terminal:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/bonkedbythonk/tide/main/Scripts/install.sh | bash
 ```
 
-Run the same line again to update. It also installs yt-dlp through
-[Homebrew](https://brew.sh), which Tide plays through. Sign in with your Google
-account on first launch.
+Run the same line again to update Tide.
+
+On first launch Tide shows a short setup page: it downloads its player (about 95 MB)
+and you sign in with Google. After that it keeps the player up to date by itself.
 
 <details>
-<summary>Install by hand</summary>
+<summary>Rather download it yourself?</summary>
 
-Run `brew install yt-dlp deno`, then download `Tide-<version>.zip` from
-[Releases](https://github.com/bonkedbythonk/tide/releases), unzip it and drag
-Tide to Applications. The app is not notarized, so macOS blocks the first
-launch: go to System Settings > Privacy & Security and click **Open Anyway**,
-or run `xattr -dr com.apple.quarantine /Applications/Tide.app`.
+1. Get `Tide-<version>.zip` from the [latest release](https://github.com/bonkedbythonk/tide/releases/latest), unzip it and drag Tide to Applications.
+2. Open Tide. macOS blocks it the first time, because Tide is not notarized by Apple.
+3. Go to System Settings > Privacy & Security, scroll down and click **Open Anyway**.
 
 </details>
 
-Keep yt-dlp current with `brew upgrade yt-dlp`; most playback failures are an
-outdated yt-dlp.
+## Questions
+
+**Is this made by Google or YouTube?** No. Tide is an unofficial app that plays from
+your own account on your own Mac. Using it is subject to YouTube's Terms of Service
+and at your own risk; see the [disclaimer](DISCLAIMER.md).
+
+**What happens to my sign-in?** It stays on your Mac. Tide has no server, no account of
+its own and no analytics. [PRIVACY.md](PRIVACY.md) lists every site it talks to.
+
+**What is the player it downloads?** [yt-dlp](https://github.com/yt-dlp/yt-dlp) and
+[deno](https://github.com/denoland/deno), from their official GitHub releases and checked
+against their checksums. If you already have them from Homebrew, Tide uses those, and you
+update them with `brew upgrade yt-dlp deno`.
+
+**A song won't play.** Reopen Tide, which also checks for a newer player. If it still
+fails, Settings > Help > Playback log says why, and an
+[issue](https://github.com/bonkedbythonk/tide/issues) is welcome.
+
+**Auto says it needs ffmpeg.** Mixing on the beat uses it: `brew install ffmpeg`.
+Without it, songs crossfade.
+
+## More
 
 <details>
 <summary>Build from source</summary>
@@ -95,11 +115,7 @@ renew it. Keep the Mac awake while you listen.
 
 </details>
 
-## Disclaimer
-
-Tide is an unofficial client, not made by or affiliated with Google or YouTube. It
-plays music from your own YouTube Music account, through your own sign-in, on your
-own machine. More in [DISCLAIMER.md](DISCLAIMER.md) and [PRIVACY.md](PRIVACY.md).
+## About
 
 Personal project, no support promised. Building and contributing are in
 [CONTRIBUTING.md](CONTRIBUTING.md). If you like it:

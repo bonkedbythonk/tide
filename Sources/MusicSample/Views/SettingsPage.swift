@@ -6,7 +6,7 @@ struct SettingsPage: View {
     @Environment(Player.self) private var player
     @Environment(Library.self) private var library
     @Environment(Router.self) private var router
-    @Environment(ToolUpdates.self) private var tools
+    @Environment(ToolStore.self) private var tools
     @State private var noticesPreview: URL?
 
     /// Copied into Tide.app/Contents/Resources by run.sh; nil under `swift run`.

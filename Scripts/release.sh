@@ -6,7 +6,8 @@ set -e
 cd "${0:A:h}/.."
 version=$(cat version.txt)
 ./run.sh --package
-rm -rf dist && mkdir dist
+mkdir -p dist
+rm -rf dist/Tide.app dist/SHA256SUMS dist/Tide-*.zip(N)
 cp -R Tide.app dist/
 codesign --force --deep -s - dist/Tide.app
 ditto -c -k --keepParent dist/Tide.app dist/Tide-$version.zip

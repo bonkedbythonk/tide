@@ -1,8 +1,8 @@
 #!/bin/bash
 set -e
 
-# Tide installer. Downloads the latest release into /Applications, clears the
-# quarantine flag the ad-hoc signature would trip over, and installs yt-dlp.
+# Tide installer. Downloads the latest release into /Applications, and clears the
+# quarantine flag the ad-hoc signature would trip over. Tide gets its player on first launch.
 #
 #   curl -fsSL https://raw.githubusercontent.com/bonkedbythonk/tide/main/Scripts/install.sh | bash
 #
@@ -68,14 +68,6 @@ ditto -x -k "$TMP_DIR/$ZIP_NAME" "$TMP_DIR/unzipped"
 rm -rf "$INSTALL_PATH"
 mv "$TMP_DIR/unzipped/Tide.app" "$INSTALL_PATH"
 xattr -dr com.apple.quarantine "$INSTALL_PATH" 2>/dev/null || true
-
-echo "Step 4: Checking yt-dlp, which Tide plays through..."
-if command -v brew >/dev/null 2>&1; then
-    brew install yt-dlp deno >/dev/null 2>&1 || brew upgrade yt-dlp >/dev/null 2>&1 || true
-    echo "yt-dlp is installed and up to date."
-else
-    echo "Homebrew isn't installed. Install it from https://brew.sh, then run: brew install yt-dlp deno"
-fi
 
 echo "Done. Opening Tide."
 open "$INSTALL_PATH"

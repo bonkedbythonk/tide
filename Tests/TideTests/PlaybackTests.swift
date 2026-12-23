@@ -28,9 +28,9 @@ import Testing
         }
     }
 
-    /// A silent WAV of `seconds`.
+    /// A silent WAV of `seconds`, at the rate songs have: the EQ bands do not fit in less.
     private static func silence(_ seconds: Int) throws -> URL {
-        let rate = 8000, bytes = rate * seconds * 2
+        let rate = 48000, bytes = rate * seconds * 2
         var wav = Data()
         func add<T: FixedWidthInteger>(_ v: T) { withUnsafeBytes(of: v.littleEndian) { wav.append(contentsOf: $0) } }
         wav += Data("RIFF".utf8); add(UInt32(36 + bytes)); wav += Data("WAVEfmt ".utf8)
@@ -145,6 +145,69 @@ import Testing
         #expect(player.isPlaying && player.position > 0.3)
     }
 
+    @Test func pauseFadesThenStops() async throws {
+        let (player, _) = try setUp([:])
+        player.play(songs[0], in: [songs[0]])
+        await wait { player.position > 0.3 }
+        player.toggle()
+        #expect(!player.isPlaying)
+        try await Task.sleep(for: .milliseconds(500))
+        let stopped = player.position
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(player.position == stopped && !player.isPlaying)
+        // Play again before the fade is over: it must not pause after all.
+        player.toggle()
+        player.toggle()
+        player.toggle()
+        await wait { player.position > stopped + 1 }
+        #expect(player.isPlaying && player.position > stopped + 1)
+    }
+
+    @Test func previousFadesBackToTheStart() async throws {
+        let (player, _) = try setUp([:])
+        player.play(songs[0], in: [songs[0]])
+        await wait { player.position > 0.3 }
+        player.seek(20)
+        await wait { player.position > 20.3 }
+        player.previous()
+        await wait { player.position < 5 }
+        #expect(player.current?.id == "a" && player.isPlaying && player.position < 5)
+    }
+
+    @Test func previousTwiceGoesToTheSongBefore() async throws {
+        let (player, _) = try setUp([:])
+        player.play(songs[1], in: songs)
+        await wait { player.position > 0.3 }
+        player.seek(20)
+        await wait { player.position > 20.3 }
+        player.previous()
+        player.previous()
+        await wait { player.current?.id == "a" && player.position > 0.3 }
+        #expect(player.current?.id == "a" && player.isPlaying && player.position < 5)
+    }
+
+    @Test func pausingDuringPreviousStillRewinds() async throws {
+        let (player, _) = try setUp([:])
+        player.play(songs[0], in: [songs[0]])
+        await wait { player.position > 0.3 }
+        player.seek(20)
+        await wait { player.position > 20.3 }
+        player.previous()
+        player.toggle()
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(!player.isPlaying && player.position < 2)
+    }
+
+    @Test func skippingFadesIntoTheNextSong() async throws {
+        let (player, _) = try setUp([:])
+        player.play(songs[0], in: songs)
+        await wait { player.position > 0.3 }
+        player.next()
+        player.next()
+        await wait { player.current?.id == "c" && !player.isLoading && player.position > 0.6 }
+        #expect(player.current?.id == "c" && player.isPlaying && player.position > 0.6)
+    }
+
     @Test func queueKeepsItsOrder() async throws {
         let (player, _) = try setUp([:])
         player.transitions = .auto
@@ -218,7 +281,7 @@ struct TransitionModeTests {
     }
 
     @Test func outdatedToolsAreReadFromHomebrew() {
-        #expect(ToolUpdates.parse("deno\nyt-dlp\n") == ["yt-dlp", "deno"])
-        #expect(ToolUpdates.parse("") == [])
+        #expect(ToolStore.parse("deno\nyt-dlp\n") == ["yt-dlp", "deno"])
+        #expect(ToolStore.parse("") == [])
     }
 }

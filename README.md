@@ -21,7 +21,7 @@
 ## What you get
 
 - **Your library.** Home, Search, Liked Songs, albums, playlists and artists, from your own YouTube Music account.
-- **Songs that flow.** Gapless, crossfade, or Auto, which mixes songs on the beat. Loudness is matched between songs.
+- **Songs that flow.** Gapless, crossfade, or Auto, which picks where to blend two songs and lines up the beats when tempos are close. Loudness is matched between songs.
 - **Lyrics and video.** Synced lyrics, and a switch between the song and its music video while it plays.
 - **Music that keeps going.** A song that won't play is retried, then skipped. Tide picks up where you left off and carries on with similar songs when the queue runs out.
 - **Made for the keyboard.** Cmd-K finds anything; press ? for every shortcut.

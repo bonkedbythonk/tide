@@ -31,7 +31,7 @@ import Testing
         return Mix(plan: plan, outBeats: a.beats.map { $0 + clipStart }, inBeats: b.beats, tail: tail, head: head)
     }
 
-    @Test(arguments: [(128.0, 128.0), (128, 126), (126, 128), (124, 127), (128, 124), (100, 98), (140, 137), (87, 88)])
+    @Test(arguments: [(128.0, 128.0), (128, 126), (126, 128), (124, 126), (128, 130), (100, 98.5), (140, 138), (87, 88)])
     func matchedMixStaysOnTheBeat(out: Double, inn: Double) throws {
         let m = try Self.mix(out, inn)
         #expect(violations(m.plan, tail: m.tail, head: m.head, length: Self.length, kinds: (.regular, .regular)).isEmpty)
@@ -174,14 +174,10 @@ import Testing
         #expect(abs(p.speed - 128 / 126.4) < 0.003, "speed \(p.speed)")
     }
 
-    @Test func largerGapBendsBothHalfway() {
+    @Test func largerGapNeverChangesSpeed() {
         let p = Self.plan(Make.analysis(start: 125, bpm: 128), Make.analysis(bpm: 124.4))  // 2.9%
-        #expect(p.matched)
-        let r = 128 / 124.4
-        #expect(abs(p.speed - r.squareRoot()) < 0.003, "speed \(p.speed)")
-        #expect(abs(p.incomingSpeed - r.squareRoot()) < 0.003, "incoming \(p.incomingSpeed)")
-        // Heard tempos meet: outgoing beat stretched by speed equals incoming squeezed by incomingSpeed.
-        #expect(abs((60 / 128) * p.speed - (60 / 124.4) / p.incomingSpeed) < 0.002)
+        #expect(!p.matched && p.onBeat)
+        #expect(p.speed == 1 && p.incomingSpeed == 1)
     }
 
     @Test func tooFarApartIsABlend() {

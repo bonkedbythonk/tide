@@ -685,9 +685,6 @@ enum SleepTimer: String, CaseIterable, Identifiable {
             // The song that's leaving bends to the new one's tempo, not the other way
             // round: the new song then never has to change speed, which you'd hear.
             if plan.matched { self.rampSpeed(of: self.engine, to: 1 / plan.speed, over: 4) }
-            // Tempos more than 2% apart: the new song also bends its half of the way,
-            // from its first note, and eases back once the mix is over.
-            incoming.set("speed", String(format: "%.4f", plan.matched ? plan.incomingSpeed : 1.0))
             incoming.load(audio: streams.audio, video: nil, start: plan.inAt, paused: true,
                           gainDb: self.matchLoudness ? streams.gainDb : 0)
         }
@@ -812,10 +809,6 @@ enum SleepTimer: String, CaseIterable, Identifiable {
             // After the swap the old song is filtered out, harder when the tempos clash.
             let closed = plan.matched ? 1 : TransitionPlan.blendFilter
             ramp(after: swapTime, over: max(0.5, seconds - swapTime)) { old.setFilter(closed * $0) }
-            if plan.matched, plan.incomingSpeed != 1 {
-                let bent = plan.incomingSpeed
-                ramp(after: seconds, over: 8, step: 0.5) { incoming.set("speed", String(format: "%.4f", bent + (1 - bent) * $0)) }
-            }
         } else {
             old.setBass(0)
             old.setFilter(0)
@@ -839,11 +832,11 @@ enum SleepTimer: String, CaseIterable, Identifiable {
 
     /// Runs `apply` from 0 to 1 over `seconds`, starting after `delay`. Part of the
     /// mix, so cutting the mix short stops it.
-    private func ramp(after delay: TimeInterval, over seconds: TimeInterval, step: TimeInterval = 1.0 / 20,
+    private func ramp(after delay: TimeInterval, over seconds: TimeInterval,
                       apply: @escaping (Double) -> Void) {
         let start = Timer(timeInterval: max(0.001, delay), repeats: false) { [weak self] _ in
             let began = Date()
-            let timer = Timer(timeInterval: step, repeats: true) { timer in
+            let timer = Timer(timeInterval: 1.0 / 20, repeats: true) { timer in
                 let p = min(1, Date().timeIntervalSince(began) / max(0.05, seconds))
                 apply(p)
                 if p >= 1 { timer.invalidate() }

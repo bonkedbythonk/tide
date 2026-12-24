@@ -7,8 +7,8 @@ import SoundAnalysis
 // listened to (beats and loudness) and the crossfade is planned from that: quiet
 // tails and intros are skipped, the fade lasts a number of beats, and both songs
 // meet on a beat. When both beats are steady over the overlap and the tempos are
-// within 10%, the plan is a beat-matched mix: both songs play at one tempo for 2 to
-// 16 bars, downbeat on downbeat, and the bass swaps halfway. Classic beat tracking (onset envelope, autocorrelation tempo,
+// within 2%, the plan is a beat-matched mix: the playing song takes on the next one's
+// tempo for 2 to 16 bars, downbeat on downbeat, and the bass swaps halfway. Classic beat tracking (onset envelope, autocorrelation tempo,
 // dynamic-programming beats); a trained model can replace `BeatTracker` later.
 // Nothing here depends on the rest of the app, so it can be tested on its own.
 
@@ -277,8 +277,7 @@ struct TransitionPlan: Codable {
     /// are in the current song's own time.
     var matched = false
     var speed = 1.0
-    /// The next song's speed during a beat-matched mix (1 unless the tempos are more
-    /// than 2% apart); it eases back to 1 once the mix is over.
+    /// The next song's speed during a mix: always 1. Tide on Apple TV reads it.
     var incomingSpeed = 1.0
     /// The current song's beat length (s), for timing the bass swap and the ease back.
     var beat: TimeInterval = 0
@@ -566,10 +565,9 @@ enum TransitionPlanner {
         }
     }
 
-    /// Largest tempo gap a beat-matched mix bends across, as far as Spotify's Auto
-    /// was seen to go. Up to 2% the outgoing song bends alone; past that both songs
-    /// bend half the way, so neither moves more than about 5%.
-    static let maxTempoGap = 0.10
+    /// Largest tempo gap a beat-matched mix bends across. Only the outgoing song bends:
+    /// further apart, or with the new song bending too, you hear the music change speed.
+    static let maxTempoGap = 0.02
 
     /// A beat-matched mix, or nil when the beats aren't steady enough over the
     /// overlap or the tempos are too far apart. 2, 4, 8 or 16 bars of the next song's
@@ -620,8 +618,6 @@ enum TransitionPlanner {
             // BPM is too coarse, and 0.3% off drifts 90 ms over 64 beats.
             let ratio = gridB.period / gridA.period
             guard abs(ratio - 1) <= maxTempoGap else { continue }
-            let rateA = abs(ratio - 1) <= 0.02 ? 1 / ratio : 1 / ratio.squareRoot()
-            let rateB = rateA * ratio
 
             let outAt = gridA.first
             let inAt = max(0, gridB.first)
@@ -629,7 +625,7 @@ enum TransitionPlanner {
             guard fade >= 3 && fade <= 35 else { continue }
 
             var plan = TransitionPlan(outAt: outAt, inAt: inAt, fade: fade, onBeat: true,
-                                      matched: true, speed: 1 / rateA, incomingSpeed: rateB, beat: gridA.period,
+                                      matched: true, speed: ratio, beat: gridA.period,
                                       outro: outro.map { tail.beats[$0] },
                                       drop: drop.map { head.beats[first + $0] },
                                       swapDelay: Double(cand.swapBeats) * gridA.period)

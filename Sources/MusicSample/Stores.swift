@@ -125,7 +125,7 @@ enum SleepTimer: String, CaseIterable, Identifiable {
     var matchLoudness = Prefs.bool("matchLoudness", true) {
         didSet {
             Prefs.set(matchLoudness, "matchLoudness")
-            engine.set("volume-gain", String(format: "%.2f", matchLoudness ? currentGain : 0))
+            engine.set("volume-gain", String(format: "%.2f", matchLoudness ? currentGain : 0.0))
         }
     }
     var sleepTimer = SleepTimer.off {
@@ -687,7 +687,7 @@ enum SleepTimer: String, CaseIterable, Identifiable {
             if plan.matched { self.rampSpeed(of: self.engine, to: 1 / plan.speed, over: 4) }
             // Tempos more than 2% apart: the new song also bends its half of the way,
             // from its first note, and eases back once the mix is over.
-            incoming.set("speed", String(format: "%.4f", plan.matched ? plan.incomingSpeed : 1))
+            incoming.set("speed", String(format: "%.4f", plan.matched ? plan.incomingSpeed : 1.0))
             incoming.load(audio: streams.audio, video: nil, start: plan.inAt, paused: true,
                           gainDb: self.matchLoudness ? streams.gainDb : 0)
         }

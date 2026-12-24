@@ -70,7 +70,7 @@ import Observation
             engine.onError = { TransitionStore.log.error("preview: mpv \($0, privacy: .public)") }
             _ = engine.trySet("ao-volume", "0")
             engine.set("volume", String(format: "%.1f", player.volume * player.volume * 100))
-            engine.set("speed", String(format: "%.4f", i == 0 ? rate : plan.matched ? plan.incomingSpeed : 1))
+            engine.set("speed", String(format: "%.4f", i == 0 ? rate : plan.matched ? plan.incomingSpeed : 1.0))
             engine.load(audio: stream.audio, video: nil, start: max(0, start), paused: true,
                         gainDb: player.matchLoudness ? stream.gainDb : 0)
         }

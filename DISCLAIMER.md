@@ -2,15 +2,19 @@
 
 Tide is an unofficial client for YouTube Music. It is not made, endorsed or
 supported by Google or YouTube, and has no affiliation with them. YouTube and
-YouTube Music are trademarks of Google LLC.
+YouTube Music are trademarks of Google LLC. Other names, such as Pinterest and
+Apple TV, belong to their owners, who have no part in Tide either.
 
 ## How music reaches you
 
 You sign in with your own Google account inside the app. Tide then asks YouTube
 Music for your library, Home and search results the way the YouTube Music
 website does, and plays songs with [yt-dlp](https://github.com/yt-dlp/yt-dlp)
-and [mpv](https://mpv.io) on your own machine. It hosts nothing and runs no
-server. Lyrics come from [LRCLIB](https://lrclib.net).
+and [mpv](https://mpv.io) on your own machine. yt-dlp is a separate project;
+Tide downloads it from its official releases or uses your Homebrew copy. The
+Tide project hosts no music and runs no online service. Lyrics come from
+[LRCLIB](https://lrclib.net). [PRIVACY.md](PRIVACY.md) lists every site Tide
+talks to.
 
 Using Tide is subject to YouTube's Terms of Service, as with any other way of
 using your account. Whether and how you use it is your decision, at your own
@@ -32,5 +36,4 @@ for any loss, account action, legal consequence or other outcome of using it.
 
 ## Developer privacy
 
-Do not harass the developer. The developer's identity is intentionally not
-public, and attempts to expose or exploit it may lead to legal action.
+Please do not harass the developer or publish their private information.

@@ -23,8 +23,15 @@ repository rather than from the pinned release. Libraries statically included
 inside those prebuilt frameworks that MPVKit does not list separately are
 covered by the license text reproduced for the library that includes them.
 System libraries the app links from macOS itself are part of the operating
-system and not distributed with Tide. yt-dlp and deno are installed
-separately through Homebrew and are not distributed with Tide.
+system and not distributed with Tide.
+
+yt-dlp (https://github.com/yt-dlp/yt-dlp) and deno
+(https://github.com/denoland/deno) are separate programs that Tide runs. They
+are not included in Tide: on first launch Tide downloads each project's own
+build from its official GitHub releases, or uses the copy you installed with
+Homebrew. The ffmpeg command-line program, which Auto transitions and Tide on
+Apple TV use, is not included either: Tide only uses it if you installed it
+yourself. Each program is covered by its own license, published by its project.
 
 
 1. Native libraries (MPVKit 1.0.0-anicat.1, MPVKit-GPL product)
